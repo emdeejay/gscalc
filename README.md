@@ -58,6 +58,8 @@ LinkIIgs and RezIIgs, driven by an MPW makefile).
   window would be wider than the screen: the tape comes back on returning
   to Basic.
 
+![Programmer mode in a 320-mode program](docs/programmer320.png)
+
 Basic mode shows 9 significant digits and switches to scientific notation
 beyond that; Scientific mode shows 16.
 
@@ -157,7 +159,8 @@ installed package).
 
 `src/layout.aii` (the keypads) and `src/glyphs.aii` (the fallback display
 font) are generated: edit `tools/mklayout.py` or `tools/mkglyphs.py` and
-re-run them.
+re-run them. `tools/shots.py` retakes the screenshots in `docs/` from the
+calculator running in the emulator.
 
 ## How it draws
 
