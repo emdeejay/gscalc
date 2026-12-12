@@ -1,0 +1,333 @@
+*	equates.aii -- macros, constants and direct-page layout.
+*
+*	Conventions used throughout the Calculator:
+*	  * Native mode, 16-bit A and X/Y (LONGA/LONGI ON) unless a routine
+*	    says otherwise; 8-bit stretches are bracketed with Short8/Long16.
+*	  * B = K (our own bank) whenever our code runs; every entry point
+*	    (NDA routines, the window's content-draw proc) sets it.
+*	  * D = our private direct page (MyDP), a page in bank 0 allocated
+*	    at first open.  SANE gets the page after it.
+
+* ------------------------------------------------------------------
+* Macros
+* ------------------------------------------------------------------
+	MACRO
+&lab	PushPtr	&a			; push the long address of a label
+&lab	pea	&a>>16
+	pea	&a
+	MEND
+
+	MACRO
+&lab	PushLongDP	&a		; push the long stored at direct page &a
+&lab	pei	&a+2
+	pei	&a
+	MEND
+
+	MACRO
+&lab	Short8
+&lab	sep	#$20
+	LONGA	OFF
+	MEND
+
+	MACRO
+&lab	Long16
+&lab	rep	#$20
+	LONGA	ON
+	MEND
+
+* SANE: push src then dst addresses (both in our bank), then the opword.
+	MACRO
+&lab	Sane2	&op,&src,&dst
+&lab	pea	&src>>16
+	pea	&src
+	pea	&dst>>16
+	pea	&dst
+	&op
+	MEND
+
+	MACRO
+&lab	Sane1	&op,&dst
+&lab	pea	&dst>>16
+	pea	&dst
+	&op
+	MEND
+
+* ------------------------------------------------------------------
+* Direct page (our own page; offsets from MyDP)
+* ------------------------------------------------------------------
+dpEvent		EQU	$00	; long: event record the Desk Manager passed us
+dpPtr		EQU	$04	; long: scratch pointer
+dpPtr2		EQU	$08	; long: scratch pointer
+dpResult	EQU	$0C	; word: DAAction result
+dpTmp		EQU	$0E	; word scratch
+dpTmp2		EQU	$10
+dpTmp3		EQU	$12
+dpTmp4		EQU	$14
+dpTmp5		EQU	$16
+dpI		EQU	$18	; loop counters
+dpJ		EQU	$1A
+dpX		EQU	$1E	; pen x while drawing a string of glyphs
+dpY		EQU	$20
+dpSavePort	EQU	$22	; long: port to restore
+dpBtn		EQU	$26	; word: button-table offset being handled
+dpStr		EQU	$34	; long: string pointer
+dpA		EQU	$38	; 8 bytes: int64 scratch A
+dpB		EQU	$40	; 8 bytes: int64 scratch B
+dpC		EQU	$48	; 8 bytes: int64 scratch C
+dpD		EQU	$50	; 8 bytes: int64 scratch D
+dpCnt		EQU	$58
+dpSign		EQU	$5A
+dpLen		EQU	$5C
+dpPos		EQU	$5E
+dpCh		EQU	$60
+dpFlag		EQU	$62
+dpOp		EQU	$64
+dpPrec		EQU	$66
+dpOp2		EQU	$68
+dpInside	EQU	$6A	; HandleClick: pointer still in the button
+* canvas renderer (canvas.aii)
+dpCan		EQU	$6C	; long: canvas pixels
+dpAtl		EQU	$70	; long: label atlas pixels
+dpRow		EQU	$74	; long: destination row (+ byte)
+dpSrc		EQU	$78	; long: source row (+ byte)
+dpC1		EQU	$7C	; span: first canvas column
+dpC2		EQU	$7E	; span: column after the last
+dpVal		EQU	$80	; fill byte (both halves)
+dpXor		EQU	$82	; nonzero: spans invert instead of fill
+dpCorner	EQU	$84	; corner inset table (3 words)
+dpM		EQU	$86
+dpRY		EQU	$88
+dpNB		EQU	$8A
+dpSh		EQU	$8C
+dpInk		EQU	$8E	; label ink: 0 black, nonzero white
+dpRR		EQU	$90
+dpMB		EQU	$92
+dpT		EQU	$94	; rect being drawn (top,left,bottom,right)
+dpL		EQU	$96
+dpBt		EQU	$98
+dpR		EQU	$9A
+dpIdx		EQU	$9C
+dpSlot		EQU	$9E
+dpW		EQU	$A0
+dpLX		EQU	$A2	; label destination (left, top)
+dpLY		EQU	$A4
+dpB1		EQU	$A6
+dpSB1		EQU	$A8	; prepared span: first byte,
+dpSB2		EQU	$AA	; last byte,
+dpSB2m		EQU	$AC	; last byte - 1,
+dpLM		EQU	$AE	; first byte's mask,
+dpRM		EQU	$B0	; last byte's mask,
+dpSpanOK	EQU	$B2	; nonempty?
+dpLastIn	EQU	$B4	; RRect: inset the span was prepared for
+dpDst		EQU	$B6	; long: FastRect's screen row
+
+* canvas geometry
+CanRB		EQU	160	; bytes per row, canvas and atlas (640 px)
+CanRows		EQU	176	; >= the tallest window
+CanBytes	EQU	CanRB*CanRows
+AtlH		EQU	11	; atlas line height (system font)
+AtlBase		EQU	8	; baseline row within an atlas line
+AtlLines	EQU	6
+AtlLineB	EQU	CanRB*AtlH
+AtlBytes	EQU	AtlLineB*AtlLines
+MaxBtns		EQU	80	; key-state cache entries
+MaxDirty	EQU	6	; rectangles queued for copying to the window
+FlashT		EQU	3	; ticks a typed key stays pressed (at least)
+IdleT		EQU	30	; quiet ticks before drawing other modes ahead
+DispSplit	EQU	25	; display rows above it: the small line
+DynRB		EQU	320	; display-font strip: bytes a row (1280 px)
+DynMaxH		EQU	32	; ...and rows at most
+DynBytes	EQU	DynRB*DynMaxH
+DynSize		EQU	20	; Helvetica point size for the display
+famHelvetica	EQU	$0015	; Font Manager family number
+fsNotFound	EQU	$8000	; FindFontStats result bits
+fsUnreal	EQU	$0002	; (only by scaling another size)
+
+* ------------------------------------------------------------------
+* Toolbox constants we use (named as in the Apple IIgs interface files)
+* ------------------------------------------------------------------
+wInContent	EQU	$0013
+nullEvt		EQU	0
+mouseDownEvt	EQU	1
+keyDownEvt	EQU	3
+autoKeyEvt	EQU	5
+updateEvt	EQU	6
+activateEvt	EQU	8
+appleKey	EQU	$0100
+shiftKey	EQU	$0200
+optionKey	EQU	$0800
+
+fHilited	EQU	$0001
+fVis		EQU	$0020
+fMove		EQU	$0080
+fClose		EQU	$4000
+fTitle		EQU	$8000
+
+modeCopy	EQU	0
+modeOR		EQU	1
+modeForeCopy	EQU	4
+
+* event record / task record offsets
+evWhat		EQU	0
+evMessage	EQU	2
+evWhen		EQU	6
+evWhere		EQU	10
+evModifiers	EQU	14
+evTaskData	EQU	16
+evTaskMask	EQU	20
+
+* NDA action codes
+actEvent	EQU	1
+actRun		EQU	2
+actCursor	EQU	3
+actUndo		EQU	5
+actCut		EQU	6
+actCopy		EQU	7
+actPaste	EQU	8
+actClear	EQU	9
+
+* SANE tool
+SaneTool	EQU	$0A
+
+* ------------------------------------------------------------------
+* Key actions.  Every button and key maps to one of these.
+* 0..15 are digits (their value); the rest are grouped by kind.
+* ------------------------------------------------------------------
+kA		EQU	10
+kB		EQU	11
+kC		EQU	12
+kD		EQU	13
+kE		EQU	14
+kF		EQU	15
+k00		EQU	16
+kFF		EQU	17
+kDot		EQU	18
+kEE		EQU	19
+* binary operators (kFirstBin..kLastBin)
+kAdd		EQU	20
+kSub		EQU	21
+kMul		EQU	22
+kDiv		EQU	23
+kPow		EQU	24	; x^y
+kYPow		EQU	25	; y^x
+kRoot		EQU	26	; y-th root of x
+kLogY		EQU	27	; log base y of x
+kAnd		EQU	28
+kOr		EQU	29
+kXor		EQU	30
+kNor		EQU	31
+kShlY		EQU	32	; x << y
+kShrY		EQU	33	; x >> y
+kMod		EQU	34
+kFirstBin	EQU	kAdd
+kLastBin	EQU	kMod
+* editing / control
+kEq		EQU	40
+kAC		EQU	41
+kNeg		EQU	42
+kPct		EQU	43
+kBack		EQU	44
+kLParen		EQU	45
+kRParen		EQU	46
+kMC		EQU	47
+kMPlus		EQU	48
+kMMinus		EQU	49
+kMR		EQU	50
+kSecond		EQU	51
+kRad		EQU	52
+kPi		EQU	53
+kEuler		EQU	54
+kRand		EQU	55
+kEnter		EQU	56	; RPN
+kSwap		EQU	57	; RPN x<>y
+kRollDn		EQU	58	; RPN roll down
+* unary functions (kFirstUn..kLastUn)
+kSq		EQU	60
+kCube		EQU	61
+kExp		EQU	62
+kTenX		EQU	63
+kInv		EQU	64
+kSqrt		EQU	65
+kCbrt		EQU	66
+kLn		EQU	67
+kLog10		EQU	68
+kFact		EQU	69
+kSin		EQU	70
+kCos		EQU	71
+kTan		EQU	72
+kSinh		EQU	73
+kCosh		EQU	74
+kTanh		EQU	75
+kASin		EQU	76
+kACos		EQU	77
+kATan		EQU	78
+kASinh		EQU	79
+kACosh		EQU	80
+kATanh		EQU	81
+kTwoX		EQU	82
+kLog2		EQU	83
+kShl1		EQU	84
+kShr1		EQU	85
+kRol		EQU	86
+kRor		EQU	87
+kTwos		EQU	88
+kOnes		EQU	89
+kBSwap		EQU	90
+kWSwap		EQU	91
+kFirstUn	EQU	kSq
+kLastUn		EQU	kWSwap
+* window / mode
+kHex		EQU	92
+kDec		EQU	93
+kOct		EQU	94
+kModeMenu	EQU	95	; the mode bar's pop-up menu (not an engine action)
+kModeBasic	EQU	96
+kModeSci	EQU	97
+kModeProg	EQU	98
+kTape		EQU	99
+kRPN		EQU	100
+kSep		EQU	101
+kCopy		EQU	102
+kPaste		EQU	103
+kLastAction	EQU	103
+
+* what an event came to (EvKind, for the tests)
+evKey		EQU	1	; a key, taken: EvAct is its action
+evNotOurs	EQU	2	; a key left to the system
+evRefused	EQU	3	; a key refused with a beep
+evBtn		EQU	4	; a button clicked: EvAct is its action
+evMiss		EQU	5	; a click on no key, or released off it
+evBit		EQU	6	; a bit clicked: EvAct is its number
+
+* button styles
+stFunc		EQU	0	; light key, dark text
+stDigit		EQU	1	; dark key, light text
+stOp		EQU	2	; orange key
+stTab		EQU	3	; mode-bar text item
+stPop		EQU	4	; mode-bar pop-up menu
+
+* the mode bar: padding inside an item each side, gap between items
+BarPad		EQU	6
+BarPad3		EQU	4	; ...in 320 mode
+BarGap		EQU	4
+ArrowW		EQU	13	; the pop-up's down arrow
+TapeW3		EQU	320	; the tape panel in 320 mode (logical pixels:
+				; Shaston is twice as wide there)
+MItemBase	EQU	30001	; Mode menu item IDs: Basic, Scientific, Programmer
+
+* button record
+bTop		EQU	0
+bLeft		EQU	2
+bBottom		EQU	4
+bRight		EQU	6
+bAct		EQU	8
+bAct2		EQU	10
+bStyle		EQU	12
+bLabel		EQU	14
+bLabel2		EQU	16
+bSize		EQU	18
+
+* modes
+mBasic		EQU	0
+mSci		EQU	1
+mProg		EQU	2

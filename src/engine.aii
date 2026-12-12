@@ -1,0 +1,2109 @@
+*	engine.aii -- the calculator proper.
+*
+*	Algebraic mode follows the Mac calculator: operators have
+*	precedence (2+3x4 = 14), parentheses nest, pressing an operator
+*	twice replaces it, "=" repeats the last operation, and % is a
+*	percentage of the pending addend.  Values are kept in a value
+*	stack (VStk) and pending operators in an operator stack (OStk);
+*	a reduction pops one operator and two values.
+*
+*	RPN mode is a classic four-level X/Y/Z/T stack with stack lift.
+*
+*	All values are 10-byte slots: SANE extended in Basic/Scientific,
+*	a little-endian 64-bit two's-complement integer in Programmer.
+
+* ------------------------------------------------------------------
+* small helpers
+* ------------------------------------------------------------------
+	MACRO
+&lab	Mov10	&src,&dst
+&lab	ldx	#&src
+	ldy	#&dst
+	jsr	Copy10
+	MEND
+
+Copy10					; X = src, Y = dst (our bank)
+	lda	|0,x
+	sta	|0,y
+	lda	|2,x
+	sta	|2,y
+	lda	|4,x
+	sta	|4,y
+	lda	|6,x
+	sta	|6,y
+	lda	|8,x
+	sta	|8,y
+	rts
+
+Zero10					; Y = dst
+	lda	#0
+	sta	|0,y
+	sta	|2,y
+	sta	|4,y
+	sta	|6,y
+	sta	|8,y
+	rts
+
+Beep	inc	BeepN			; (counted, for the tests)
+	_SysBeep
+	rts
+
+* ==================================================================
+* Reset / clear
+* ==================================================================
+ResetAll
+	stz	Mode
+	stz	Second
+	stz	RadMode
+	stz	RPNOn
+	stz	TapeOn
+	lda	#1
+	sta	SepOn
+	lda	#10
+	sta	Base
+	ldy	#MemReg
+	jsr	Zero10
+	stz	MemFlag
+	stz	TapeCount
+	stz	TapeHead
+	inc	TapeSerial
+	jsr	InitConsts
+	jsr	ClearAll
+	rts
+
+* AC: clear everything except memory, mode and tape.
+ClearAll
+	ldy	#XReg
+	jsr	Zero10
+ClearKeepX
+	ldy	#YReg
+	jsr	Zero10
+	ldy	#ZReg
+	jsr	Zero10
+	ldy	#TReg
+	jsr	Zero10
+	stz	VSP
+	stz	OSP
+	stz	PPSP
+	stz	Entering
+	stz	JustOp
+	stz	ErrFlag
+	stz	EqDone
+	stz	LastOp
+	stz	LiftOK
+	stz	ExprLen
+	stz	ExprBuf
+	stz	OperLen
+	stz	OperBuf
+	stz	HaveX
+	stz	Closed
+	stz	WasClosed
+	stz	PctFlag
+	stz	PctPend
+	stz	InEquals
+	rts
+
+* ==================================================================
+* DoKeyAction: A = action code.  The single entry for buttons, keys
+* and menu commands; redraws whatever changed afterwards.
+* ==================================================================
+DoKeyAction
+	sta	<dpOp
+	cmp	#kEE+1			; a digit the base hasn't, a point in
+	bcs	@valid			; Programmer: nothing happens (not
+	jsr	EntryOK			; even to what the last key left; a
+	bcs	@valid			; clicked key is still let go)
+	jmp	Refresh
+@valid	lda	<dpOp
+	cmp	#kHex			; keys that change nothing in the
+	bcs	@keep			; calculation (bases, tape, 1,000,
+	cmp	#kMC			; Copy, 2nd, Rad, the memory stores)
+	bcc	@flags			; leave what the last key left; Paste
+	cmp	#kMMinus+1		; moves it itself, once it has a number
+	bcc	@keep
+	cmp	#kSecond
+	beq	@keep
+	cmp	#kRad
+	beq	@keep
+@flags	jsr	KeyFlags
+@keep	pea	0			; SANE environment: round to nearest,
+	FSETENV				; extended precision, no halts
+	lda	<dpOp			; (SANE calls trash A, X and Y)
+	jsr	EffectiveAction		; RPN remaps =, (, )
+	sta	<dpOp
+	lda	ErrFlag
+	beq	@go
+	lda	<dpOp			; in error: values start over,
+	cmp	#kEE+1			; operators/functions are ignored
+	bcc	@clr
+	cmp	#kAC
+	beq	@go
+	cmp	#kMC			; mc, 2nd and Rad work as ever (2nd
+	beq	@go			; would stay stuck on otherwise)
+	cmp	#kSecond
+	beq	@go
+	cmp	#kRad
+	beq	@go
+	cmp	#kMR			; mr and the constants are new values
+	beq	@clr
+	cmp	#kPi
+	bcc	@chkUI
+	cmp	#kRand+1
+	bcc	@clr
+@chkUI	cmp	#kHex
+	bcs	@go
+	jsr	Refresh
+	rts
+@clr	jsr	ClearAll
+@go	lda	<dpOp			; "(-" then a value that isn't typed
+	cmp	#kMR			; needs room for "0 -": with none, the
+	beq	@sg			; key is refused and the sign waits
+	cmp	#kLParen
+	beq	@sg
+	cmp	#kPi
+	bcc	@wc
+	cmp	#kRand+1
+	bcs	@wc
+@sg	jsr	SignStuck
+	bcc	@wc
+	jsr	Beep
+	jmp	Refresh
+@wc	lda	WasClosed		; a value straight after ")" multiplies
+	beq	@disp			; the group: "(4)5" is 4 x 5, "(4)pi"
+	lda	<dpOp			; 4 pi.  (Done here, before the key: if
+	cmp	#kEE+1			; the product so far fails, that is the
+	bcc	@imul			; error and the key is spent)
+	cmp	#kMR
+	beq	@imul
+	cmp	#kPi
+	bcc	@disp
+	cmp	#kRand+1
+	bcs	@disp
+@imul	jsr	ImplicitMul
+	lda	JustOp			; (an error, or no room for the "x")
+	bne	@disp
+	jsr	Refresh
+	rts
+@disp	lda	<dpOp
+	cmp	#16
+	bcs	@notDig
+	jsr	DigitKey
+	bra	@done
+@notDig	cmp	#kFirstBin
+	bcs	@n2
+	jsr	MiscKey			; 00, FF, ., EE
+	bra	@done
+@n2	cmp	#kLastBin+1
+	bcs	@n3
+	jsr	BinOpKey
+	bra	@done
+@n3	cmp	#kFirstUn
+	bcc	@ctl
+	cmp	#kLastUn+1
+	bcs	@ctl
+	jsr	UnOpKey
+	bra	@done
+@ctl	sec
+	sbc	#kEq
+	bcc	@done
+	cmp	#kLastAction-kEq+1
+	bcs	@done
+	asl	a
+	tax
+	jsr	(CtlTable,x)
+@done	jsr	Refresh
+	rts
+
+* ImplicitMul: the group just closed times the value to come.
+ImplicitMul
+	stz	WasClosed
+	lda	<dpOp
+	pha
+	lda	#kMul
+	sta	<dpOp
+	jsr	BinOpKey
+	pla
+	sta	<dpOp
+	lda	JustOp			; refused for want of room: the group
+	ora	ErrFlag			; is still what the next key follows
+	bne	@out
+	lda	#1
+	sta	Closed
+@out	rts
+
+* SignStuck: C set if "(-" is waiting for its number and there is no
+* room to make it "0 -" (see SignToSub).
+SignStuck
+	lda	Entering
+	beq	@no
+	lda	EntNeg
+	beq	@no
+	lda	EntLen
+	ora	EntExpOn
+	bne	@no
+	ldx	OSP
+	beq	@no
+	lda	OStk-2,x
+	cmp	#kLParen
+	bne	@no
+	cpx	#(OMax-1)*2
+	rts
+@no	clc
+	rts
+
+* OpFits: could operator dpOp follow a stack X deep (x2) whose top is
+* A?  C set if not: no room, and it wouldn't finish the top one.
+OpFits	cpx	#(OMax-1)*2
+	bcc	@ok
+	cmp	#kLParen
+	beq	@no
+	jsr	Prec
+	sta	<dpPrec
+	lda	<dpOp
+	jsr	Prec
+	cmp	<dpPrec
+	bcc	@ok
+	bne	@no
+	lda	<dpOp
+	cmp	#kPow
+	beq	@no
+	cmp	#kYPow
+	beq	@no
+@ok	clc
+	rts
+@no	sec
+	rts
+
+* EntryOK: would this mode and base take entry key A (0..kEE)?
+* -> carry set if so.
+EntryOK	ldx	Mode
+	cpx	#mProg
+	beq	@prog
+	cmp	#10
+	bcc	@yes
+	cmp	#kDot
+	beq	@yes
+	cmp	#kEE
+	bne	@no
+	cpx	#mSci
+	beq	@yes
+@no	clc
+	rts
+@prog	cmp	#k00
+	beq	@yes
+	cmp	#kFF
+	bne	@dig
+	lda	#15
+@dig	cmp	Base
+	bcs	@no
+@yes	sec
+	rts
+
+* KeyFlags: what the last key left for this one alone -- a group just
+* closed (a number now multiplies it: "(4)5"), a percentage just taken
+* (repeated with "=" as one) -- moves to Was*, and is gone after.
+KeyFlags
+	lda	Closed
+	sta	WasClosed
+	stz	Closed
+	lda	PctFlag
+	sta	PctPend
+	stz	PctFlag
+	rts
+
+* In RPN mode "=" is Enter, "(" is x<>y and ")" is roll-down.
+EffectiveAction
+	ldx	RPNOn
+	beq	@out
+	cmp	#kEq
+	bne	@1
+	lda	#kEnter
+	rts
+@1	cmp	#kLParen
+	bne	@2
+	lda	#kSwap
+	rts
+@2	cmp	#kRParen
+	bne	@out
+	lda	#kRollDn
+@out	rts
+
+CtlTable
+	dc.w	EqualsKey		; 40 kEq
+	dc.w	ACKey			; 41 kAC
+	dc.w	NegKey			; 42 kNeg
+	dc.w	PctKey			; 43 kPct
+	dc.w	BackKey			; 44 kBack
+	dc.w	LParenKey		; 45
+	dc.w	RParenKey		; 46
+	dc.w	MemClear		; 47 kMC
+	dc.w	MemPlus			; 48
+	dc.w	MemMinus		; 49
+	dc.w	MemRecall		; 50
+	dc.w	SecondKey		; 51
+	dc.w	RadKey			; 52
+	dc.w	PiKey			; 53
+	dc.w	EulerKey		; 54
+	dc.w	RandKey			; 55
+	dc.w	RPNEnter		; 56
+	dc.w	RPNSwap			; 57
+	dc.w	RPNRoll			; 58
+	dc.w	NoKey			; 59
+	dc.w	NoKey,NoKey,NoKey,NoKey,NoKey	; 60-64 (unary, not here)
+	dc.w	NoKey,NoKey,NoKey,NoKey,NoKey	; 65-69
+	dc.w	NoKey,NoKey,NoKey,NoKey,NoKey	; 70-74
+	dc.w	NoKey,NoKey,NoKey,NoKey,NoKey	; 75-79
+	dc.w	NoKey,NoKey,NoKey,NoKey,NoKey	; 80-84
+	dc.w	NoKey,NoKey,NoKey,NoKey,NoKey	; 85-89
+	dc.w	NoKey,NoKey		; 90-91
+	dc.w	HexKey			; 92
+	dc.w	DecKey			; 93
+	dc.w	OctKey			; 94
+	dc.w	NoKey			; 95
+	dc.w	ModeBasicKey		; 96
+	dc.w	ModeSciKey		; 97
+	dc.w	ModeProgKey		; 98
+	dc.w	TapeKey			; 99
+	dc.w	RPNKey			; 100
+	dc.w	SepKey			; 101
+	dc.w	CopyKey			; 102
+	dc.w	PasteKey		; 103
+NoKey	rts
+
+* ==================================================================
+* Number entry
+* ==================================================================
+* Begin a new number if one isn't already being typed.
+BeginEntry
+	lda	Entering
+	bne	@out
+	jsr	BeginValue
+	stz	EntLen
+	stz	EntDot
+	stz	EntNeg
+	stz	EntExpOn
+	stz	EntExpLen
+	stz	EntExpNeg
+	lda	#1
+	sta	Entering
+	lda	Mode
+	cmp	#mProg
+	bne	@out
+	ldy	#XReg			; programmer entry accumulates in X
+	jsr	Zero10
+@out	rts
+
+* A new value is about to replace X (typed, recalled or a constant):
+* finish a completed "=" expression, and lift the RPN stack.
+BeginValue
+	jsr	SignToSub
+	lda	EqDone
+	beq	@1
+	stz	EqDone
+	stz	ExprLen
+	stz	ExprBuf
+@1	stz	OperLen
+	stz	OperBuf
+	stz	JustOp
+	stz	HaveX
+	lda	RPNOn
+	beq	@out
+	lda	LiftOK
+	beq	@out
+	jsr	RPNLift
+@out	rts
+
+* SignToSub: "(-" has begun a signed number with no digits yet.  If
+* what follows isn't a digit -- "(-(3+4))", "(-pi)" -- the sign is a
+* subtraction from nothing: push 0 and "-" (the text shows only "-").
+SignToSub
+	lda	Entering
+	beq	@out
+	lda	EntNeg
+	beq	@out
+	lda	EntLen
+	ora	EntExpOn
+	bne	@out
+	ldx	OSP			; (Programmer counts its digits in
+	beq	@out			; EntLen too)
+	lda	OStk-2,x
+	cmp	#kLParen
+	bne	@out
+	cpx	#(OMax-1)*2
+	bcs	@out
+	stz	Entering
+	stz	EntNeg
+	ldy	#XReg
+	jsr	Zero10
+	ldx	#XReg
+	jsr	PushV
+	ldx	OSP
+	lda	#kSub
+	sta	OStk,x
+	inx
+	inx
+	stx	OSP
+	lda	ExprLen
+	sta	OpPos
+	lda	#SymSub
+	jsr	ExprAddStr
+	lda	#1
+	sta	JustOp
+	jsr	SaveStacks		; (nothing to undo if it is replaced)
+@out	rts
+
+* A value (not typed) has just been put in X.
+ValueDone
+	stz	Entering
+	lda	#1			; (an operand: "(" after it multiplies)
+	sta	HaveX
+	lda	#1
+	sta	LiftOK
+	rts
+
+MaxDigits				; -> A: digits allowed for the mode
+	lda	Mode
+	bne	@1
+	lda	#9
+	rts
+@1	lda	#16
+	rts
+
+DigitKey				; A = digit value
+	sta	<dpCh
+	lda	Mode
+	cmp	#mProg
+	bne	@float
+	lda	<dpCh
+	jmp	ProgDigit
+@float	lda	<dpCh
+	cmp	#10
+	bcc	@ok
+	rts
+@ok	jsr	BeginEntry
+	lda	EntExpOn
+	beq	@mant
+	lda	EntExpLen		; exponent: up to 4 digits (SANE's
+	cmp	#4			; range), as long as they fit
+	bcs	@full
+	tax
+	lda	<dpCh
+	clc
+	adc	#'0'
+	Short8
+	sta	EntExp,x
+	Long16
+	inc	EntExpLen
+	jsr	EntryFits
+	bcc	@eno
+	jsr	EntryConv		; (and the number must exist: 1e4932
+	jsr	EntryInRange		; and 1e-4951 are refused)
+	bcs	@eok
+@eno	dec	EntExpLen
+	jsr	EntryToX
+	bra	@full
+@eok	jmp	CheckX
+@mant	lda	EntLen			; a lone leading zero is replaced
+	cmp	#1
+	bne	@add
+	lda	EntBuf
+	and	#$00FF
+	cmp	#'0'
+	bne	@add
+	lda	<dpCh
+	beq	@out			; 0 then 0: still "0"
+	stz	EntLen
+@add	ldx	EntLen
+	cpx	#EntMax
+	bcs	@full
+	lda	<dpCh
+	clc
+	adc	#'0'
+	Short8
+	sta	EntBuf,x
+	Long16
+	inc	EntLen
+	jsr	SigDigits		; the mode's digits, leading zeros
+	sta	<dpTmp4			; not counted (0.000000001 has one),
+	jsr	MaxDigits		; and only what the display can show
+	cmp	<dpTmp4
+	bcc	@undo
+	jsr	EntryFits
+	bcc	@undo
+	jmp	EntryToX
+@undo	dec	EntLen
+@full	jmp	Beep
+@out	rts
+
+* SigDigits: -> A, the typed digits from the first 1-9 on.
+SigDigits
+	ldx	#0
+	ldy	#0
+@l	cpx	EntLen
+	bcs	@d
+	lda	EntBuf,x
+	inx
+	and	#$00FF
+	cmp	#'0'
+	bcc	@l			; (the point)
+	bne	@sig
+	cpy	#0			; a zero counts after a 1-9
+	beq	@l
+@sig	iny
+	bra	@l
+@d	tya
+	rts
+
+MiscKey					; 00, FF, ., EE
+	cmp	#k00
+	bne	@1
+	lda	#0
+	bra	@two
+@1	cmp	#kFF
+	bne	@2
+	lda	#15
+@two	ldx	Mode			; (Programmer's keys)
+	cpx	#mProg
+	bne	@no
+	inc	ProgTwice
+	jsr	ProgDigit
+	stz	ProgTwice
+@no	rts
+@2	cmp	#kDot
+	bne	@3
+	jmp	DotKey
+@3	jmp	EEKey
+
+DotKey
+	lda	Mode
+	cmp	#mProg
+	beq	@out
+	jsr	BeginEntry
+	lda	EntExpOn
+	ora	EntDot
+	bne	@out
+	ldx	EntLen
+	bne	@1
+	Short8
+	lda	#'0'
+	sta	EntBuf
+	Long16
+	inx
+@1	Short8
+	lda	#'.'
+	sta	EntBuf,x
+	Long16
+	inx
+	stx	EntLen
+	lda	#1
+	sta	EntDot
+	jsr	EntryFits
+	bcs	@fit
+	dec	EntLen			; (no room for the point)
+	stz	EntDot
+	jmp	Beep
+@fit	jmp	EntryToX
+@out	rts
+
+EEKey
+	lda	Mode			; (Scientific's key)
+	cmp	#mSci
+	bne	@out
+	jsr	BeginEntry
+	lda	EntExpOn
+	bne	@out
+	lda	EntLen
+	bne	@1
+	Short8				; "EE" on nothing means 1e...
+	lda	#'1'
+	sta	EntBuf
+	Long16
+	lda	#1
+	sta	EntLen
+@1	lda	#1
+	sta	EntExpOn
+	stz	EntExpLen
+	stz	EntExpNeg
+	jsr	EntryFits
+	bcs	@fit
+	stz	EntExpOn		; (no room for the "e")
+	jmp	Beep
+@fit	jmp	EntryToX
+@out	rts
+
+* EntryInRange: is the number just converted one extended can hold --
+* finite, and not zero unless zero was typed?  -> carry set if so.
+EntryInRange
+	lda	XReg+8
+	and	#$7FFF
+	cmp	#$7FFF
+	beq	@no
+	ora	XReg+6
+	ora	XReg+4
+	ora	XReg+2
+	ora	XReg
+	bne	@yes
+	jsr	SigDigits
+	cmp	#0
+	bne	@no
+@yes	sec
+	rts
+@no	clc
+	rts
+
+* EntryToX: turn the typed text into XReg via a SANE decimal record.
+EntryToX
+	jsr	EntryConv
+	jmp	CheckX
+EntryConv
+	lda	EntNeg
+	sta	DecRec			; sgn
+	ldx	#0			; source index
+	ldy	#0			; digits stored
+	stz	<dpTmp			; digits after the point
+	stz	<dpFlag			; seen a point
+@loop	cpx	EntLen
+	bcs	@end
+	lda	EntBuf,x
+	and	#$00FF
+	inx
+	cmp	#'.'
+	bne	@dig
+	lda	#1
+	sta	<dpFlag
+	bra	@loop
+@dig	cpy	#0			; skip leading zeros
+	bne	@keep
+	cmp	#'0'
+	bne	@keep
+	lda	<dpFlag
+	beq	@loop
+	inc	<dpTmp			; ...but they still count after the point
+	bra	@loop
+@keep	Short8
+	sta	DecRec+5,y
+	Long16
+	iny
+	lda	<dpFlag
+	beq	@loop
+	inc	<dpTmp
+	bra	@loop
+@end	cpy	#0
+	bne	@hasDig
+	Short8
+	lda	#'0'
+	sta	DecRec+5
+	Long16
+	iny
+@hasDig	tya
+	Short8
+	sta	DecRec+4		; sig length
+	Long16
+	jsr	EntExpValue		; -> A signed exponent typed after EE
+	sec
+	sbc	<dpTmp
+	sta	DecRec+2		; exp
+	Sane2	FDEC2X,DecRec,XReg
+	rts
+
+EntExpValue
+	lda	EntExpOn
+	beq	@zero
+	ldx	#0
+	stz	<dpTmp2
+@loop	cpx	EntExpLen
+	bcs	@sign
+	lda	<dpTmp2			; *10
+	asl	a
+	sta	<dpTmp3
+	asl	a
+	asl	a
+	clc
+	adc	<dpTmp3
+	sta	<dpTmp2
+	lda	EntExp,x
+	and	#$00FF
+	sec
+	sbc	#'0'
+	clc
+	adc	<dpTmp2
+	sta	<dpTmp2
+	inx
+	bra	@loop
+@sign	lda	<dpTmp2
+	ldx	EntExpNeg
+	beq	@out
+	eor	#$FFFF
+	inc	a
+@out	rts
+@zero	lda	#0
+	rts
+
+* Programmer digit: X = X * base + d, refusing on 64-bit overflow.
+ProgDigit
+	sta	<dpCh
+	cmp	Base
+	bcc	@ok
+	rts
+@ok	jsr	BeginEntry
+	jsr	XToA
+	lda	EntNeg			; (a negative entry is built as its
+	beq	@pos			; magnitude)
+	jsr	I64Neg
+@pos	lda	<dpA			; (was it 0?  A 0 on 0 is still one 0)
+	ora	<dpA+2
+	ora	<dpA+4
+	ora	<dpA+6
+	sta	ProgNZ
+	lda	Base
+	ldx	<dpCh
+	jsr	I64MulAdd
+	bcs	@ovf
+	lda	ProgTwice		; (00, FF: both digits or neither)
+	beq	@one
+	lda	Base
+	ldx	<dpCh
+	jsr	I64MulAdd
+	bcs	@ovf
+@one	jsr	DecRange
+	bcs	@ovf
+	lda	ProgNZ			; digits typed, as shown: "(-0" is a
+	bne	@add			; number, "(-" isn't yet
+	lda	#1
+	ldx	<dpCh
+	beq	@set
+	bra	@two
+@add	lda	EntLen
+	inc	a
+@two	ldx	ProgTwice
+	beq	@set
+	inc	a
+@set	sta	EntLen
+	lda	EntNeg
+	beq	@st
+	jsr	I64Neg
+@st	jmp	AToX
+@ovf	jmp	Beep
+
+* DecRange: a decimal entry is signed -- its magnitude (in A) may be
+* up to 2^63-1, or 2^63 when negative.  -> carry set if out of range.
+DecRange
+	lda	Base
+	cmp	#10
+	bne	@ok
+	lda	<dpA+6
+	bpl	@ok
+	ldx	EntNeg
+	beq	@no
+	cmp	#$8000
+	bne	@no
+	lda	<dpA+4
+	ora	<dpA+2
+	ora	<dpA
+	bne	@no
+@ok	clc
+	rts
+@no	sec
+	rts
+
+* ==================================================================
+* Editing keys
+* ==================================================================
+ACKey
+	lda	Entering
+	beq	@all
+	ldy	#XReg			; "C": clear the entry only
+	jsr	Zero10
+	stz	Entering
+	stz	LiftOK
+	rts
+@all	jmp	ClearAll
+
+BackKey
+	lda	Entering
+	beq	@out
+	lda	Mode
+	cmp	#mProg
+	bne	@float
+	jsr	XToA			; (a negative entry: its magnitude)
+	lda	EntNeg
+	beq	@p1
+	jsr	I64Neg
+@p1	lda	EntLen
+	beq	@p0
+	dec	EntLen
+@p0	lda	Base
+	jsr	I64DivSmall
+	lda	EntNeg
+	beq	@p2
+	jsr	I64Neg
+@p2	jmp	AToX
+@float	lda	EntExpOn
+	beq	@mant
+	lda	EntExpLen
+	beq	@expOff
+	dec	EntExpLen
+	jmp	EntryToX
+@expOff	lda	EntExpNeg		; "2e-": the sign goes first
+	beq	@eOff
+	stz	EntExpNeg
+	jmp	EntryToX
+@eOff	stz	EntExpOn
+	jmp	EntryToX
+@mant	ldx	EntLen
+	beq	@out
+	dex
+	stx	EntLen
+	lda	EntBuf,x
+	and	#$00FF
+	cmp	#'.'
+	bne	@digit
+	stz	EntDot
+	jmp	EntryToX
+@digit	jmp	EntryToX
+@out	rts
+
+NegKey
+	lda	Entering
+	beq	@value
+	lda	Mode
+	cmp	#mProg
+	bne	@flt
+	lda	XReg+6			; Programmer: the number being typed
+	cmp	#$8000			; changes sign, still being typed
+	bne	@pn			; (-2^63 has no positive in decimal)
+	lda	XReg+4
+	ora	XReg+2
+	ora	XReg
+	bne	@pn
+	lda	Base
+	cmp	#10
+	bne	@pn
+	jmp	Beep
+@pn	jsr	NegateX
+	lda	EntNeg
+	eor	#1
+	sta	EntNeg
+	rts
+@flt	lda	EntExpOn
+	beq	@mant
+	lda	EntExpNeg
+	eor	#1
+	sta	EntExpNeg
+	jsr	EntryFits
+	bcc	@eno
+	jsr	EntryConv
+	jsr	EntryInRange
+	bcs	@eok
+@eno	lda	EntExpNeg
+	eor	#1
+	sta	EntExpNeg
+	jsr	EntryToX
+	jmp	Beep
+@eok	jmp	CheckX
+@mant	lda	EntNeg
+	eor	#1
+	sta	EntNeg
+	jsr	EntryFits		; (the sign takes room too)
+	bcs	@fit
+	lda	EntNeg
+	eor	#1
+	sta	EntNeg
+	jmp	Beep
+@fit	jmp	EntryToX
+@value	lda	#NegName
+	jsr	WrapOperand
+	lda	EqDone			; (after "=": a new expression, as for
+	beq	@v1			; any function)
+	stz	EqDone
+	stz	ExprLen
+	stz	ExprBuf
+@v1	jsr	NegateX
+	stz	Entering
+	stz	JustOp			; ("5+" then +/-: -5 is the operand,
+	lda	#1			; not a reason to replace the "+")
+	sta	LiftOK			; (and as HP's CHS: a finished number)
+	rts
+
+NegateX
+	lda	Mode
+	cmp	#mProg
+	beq	@int
+	lda	XReg+8			; (zero stays 0, not -0: x! and the
+	and	#$7FFF			; roots look at the sign)
+	ora	XReg+6
+	ora	XReg+4
+	ora	XReg+2
+	ora	XReg
+	beq	@z
+	lda	XReg+8
+	eor	#$8000
+	sta	XReg+8
+@z	rts
+@int	jsr	XToA
+	jsr	I64Neg
+	jmp	AToX
+
+* ==================================================================
+* Binary operators (algebraic)
+* ==================================================================
+BinOpKey				; dpOp = operator
+	lda	RPNOn
+	beq	@alg
+	jmp	RPNBinary
+@alg	stz	LastOp			; (a new expression: "=" won't repeat)
+	lda	JustOp
+	beq	@commit
+	ldx	OSP			; operator after operator: replace it
+	beq	@commit
+	lda	OStk-2,x
+	cmp	#kLParen
+	bne	@repl
+	lda	<dpOp			; "(-": the sign of the number to come
+	cmp	#kSub
+	bne	@ignore
+	jsr	BeginEntry
+	lda	#1
+	sta	EntNeg
+	lda	Mode			; (Programmer's X stays 0 till a digit)
+	cmp	#mProg
+	beq	@ignore
+	jmp	EntryToX
+@repl	ldx	SavOSP			; (the stack it would go back to must
+	lda	SavOStk-2,x		; have room for the new one)
+	jsr	OpFits
+	bcs	@full
+	jsr	ExprDropOp		; ...as if it had been the one pressed:
+	jsr	LoadStacks		; what the old one reduced is undone
+	bra	@reduce			; (2+3+ then x: 2+3x, not 5x)
+@ignore	rts
+@commit	ldx	OSP			; no room for another pending operator
+	lda	OStk-2,x		; (23 deep), unless this one finishes
+	jsr	OpFits			; the last: refused, and the sum so far
+	bcc	@room			; stands
+@full	jmp	Beep
+@room	jsr	CommitOperand
+	lda	ErrFlag
+	bne	@ignore
+	jsr	SaveStacks
+@reduce	ldx	OSP
+	beq	@push
+	lda	OStk-2,x
+	cmp	#kLParen
+	beq	@push
+	jsr	Prec			; A = prec(top)
+	sta	<dpPrec
+	lda	<dpOp
+	jsr	Prec
+	cmp	<dpPrec			; prec(op) vs prec(top)
+	bcc	@apply			; top binds tighter: reduce
+	bne	@push			; op binds tighter: push
+	lda	<dpOp			; equal: reduce unless right-assoc
+	cmp	#kPow
+	beq	@push
+	cmp	#kYPow
+	beq	@push
+@apply	jsr	ApplyTop
+	lda	ErrFlag
+	bne	@ignore
+	bra	@reduce
+@push	ldx	OSP
+	cpx	#OMax*2
+	bcs	@ovf
+	lda	<dpOp
+	sta	OStk,x
+	inx
+	inx
+	stx	OSP
+	lda	#1
+	sta	JustOp
+	jsr	ExprAddOp
+	jsr	TopToX			; show the running result
+	rts
+@ovf	jmp	SetError
+
+* SaveStacks / LoadStacks: the value and operator stacks as a binary
+* operator found them, before it reduced what bound tighter.
+SaveStacks
+	ldx	VSP
+	stx	SavVSP
+@v	cpx	#0
+	beq	@o0
+	dex
+	dex
+	lda	VStk,x
+	sta	SavVStk,x
+	bra	@v
+@o0	ldx	OSP
+	stx	SavOSP
+@o	cpx	#0
+	beq	@d
+	dex
+	dex
+	lda	OStk,x
+	sta	SavOStk,x
+	bra	@o
+@d	rts
+
+LoadStacks
+	ldx	SavVSP
+	stx	VSP
+@v	cpx	#0
+	beq	@o0
+	dex
+	dex
+	lda	SavVStk,x
+	sta	VStk,x
+	bra	@v
+@o0	ldx	SavOSP
+	stx	OSP
+@o	cpx	#0
+	beq	@d
+	dex
+	dex
+	lda	SavOStk,x
+	sta	OStk,x
+	bra	@o
+@d	rts
+
+Prec					; A = binary op -> A = precedence
+	sec
+	sbc	#kFirstBin
+	asl	a
+	tax
+	lda	PrecTab,x
+	rts
+PrecTab	dc.w	5,5,6,6,7,7,7,7		; + - x / x^y y^x root logy
+	dc.w	3,1,2,1,4,4,6		; and or xor nor << >> mod
+
+* Push X as an operand, adding its text to the expression.
+CommitOperand
+	lda	EqDone
+	beq	@1
+	stz	EqDone			; a result starts a new expression
+	stz	ExprLen
+	stz	ExprBuf
+@1	jsr	OperandText		; OperBuf = text for X
+	lda	#OperBuf
+	jsr	ExprAddStr
+	stz	OperLen
+	stz	OperBuf
+	stz	Entering
+	stz	HaveX
+	ldx	#XReg
+	jmp	PushV
+
+* Make sure OperBuf holds the text of the current operand.
+OperandText
+	lda	OperLen
+	bne	@out
+	lda	#XReg
+	ldx	#OperBuf
+	jsr	FormatShort
+	jsr	SetOperLen
+@out	rts
+
+SetOperLen
+	ldx	#0
+@l	lda	OperBuf,x
+	and	#$00FF
+	beq	@d
+	inx
+	bra	@l
+@d	stx	OperLen
+	rts
+
+* Wrap the operand text: OperBuf = name + OperBuf + ")".  A = name.
+WrapOperand
+	pha
+	jsr	OperandText
+	ldx	#0			; copy OperBuf to Scratch
+@c	lda	OperBuf,x
+	sta	Scratch,x
+	inx
+	inx
+	cpx	#ExprMax
+	bcc	@c
+	lda	OperLen
+	sta	WrapN
+	stz	OperLen
+	stz	OperBuf
+	pla
+	jsr	OperAddStr
+	lda	#ExprMax-2		; no room for it all: the operand's
+	sec				; oldest text makes way (the line and
+	sbc	OperLen			; the tape show the end)
+	sta	<dpTmp
+	lda	WrapN
+	sec
+	sbc	<dpTmp
+	bcs	@skip
+	lda	#0
+@skip	clc
+	adc	#Scratch
+	jsr	OperAddStr
+	lda	#CloseStr
+	jmp	OperAddStr
+WrapN	dc.w	0
+ProgNZ	dc.w	0
+
+* Reduce once: pop an operator and two values, push the result.
+ApplyTop
+	ldx	OSP
+	dex
+	dex
+	stx	OSP
+	lda	OStk,x
+	sta	<dpOp2
+	ldy	#OpB
+	jsr	PopV
+	ldy	#OpA
+	jsr	PopV
+	lda	PctPend			; (only the first reduction's right
+	stz	PctPend			; operand is the percentage)
+	tax
+	lda	InEquals		; "=" repeats the last step it took
+	beq	@calc
+	lda	<dpOp2
+	sta	LastOp
+	stz	LastPct
+	cpx	#0			; a percentage added or taken off is
+	beq	@abs			; repeated as one: 100+15%= 150= is
+	cmp	#kAdd			; 150+15% (Apple's own example)
+	beq	@pct
+	cmp	#kSub
+	bne	@abs
+@pct	lda	#1
+	sta	LastPct
+	Mov10	PctRate,LastArg
+	bra	@calc
+@abs	Mov10	OpB,LastArg
+@calc	lda	<dpOp2
+	jsr	Compute2		; OpA = OpA op OpB
+	lda	ErrFlag			; (Programmer's divide by zero)
+	bne	@out
+	lda	Mode
+	cmp	#mProg
+	beq	@push
+	lda	OpA+8			; overflow, or no such number: the
+	and	#$7FFF			; error is now, not at "=" -- "1/0+"
+	cmp	#$7FFF			; then 7 starts over
+	bne	@push
+	Mov10	OpA,XReg
+	jmp	SetError
+@push	ldx	#OpA
+	jmp	PushV
+@out	rts
+
+* Show the top of the value stack in X.
+TopToX
+	ldx	VSP
+	beq	@out
+	txa
+	sec
+	sbc	#10
+	clc
+	adc	#VStk
+	tax
+	ldy	#XReg
+	jsr	Copy10
+@out	rts
+
+PushV					; X = source slot
+	lda	VSP
+	cmp	#VMax*10
+	bcs	@ovf
+	clc
+	adc	#VStk
+	tay
+	jsr	Copy10
+	lda	VSP
+	clc
+	adc	#10
+	sta	VSP
+	rts
+@ovf	jmp	SetError
+
+PopV					; Y = destination slot
+	lda	VSP
+	beq	@empty
+	sec
+	sbc	#10
+	sta	VSP
+	clc
+	adc	#VStk
+	tax
+	jmp	Copy10
+@empty	jmp	Zero10
+
+* ==================================================================
+* Parentheses and equals
+* ==================================================================
+LParenKey
+	ldx	OSP
+	cpx	#OMax*2
+	bcc	@room
+	jmp	Beep
+@room	stz	LastOp			; (a new expression: "=" won't repeat)
+	jsr	SignToSub		; "(-(": minus the group to come
+	lda	Entering		; "2(" means 2 x (, and so does any
+	bne	@mul			; finished operand: "(3)(4)" is 3 x 4,
+	lda	OperLen			; "mr (2)" is mr x 2
+	ora	HaveX
+	beq	@1
+	lda	JustOp
+	ora	EqDone
+	bne	@1
+@mul	lda	#kMul
+	sta	<dpOp
+	jsr	BinOpKey
+	lda	JustOp			; (refused, or an error: no group)
+	beq	@out
+@1	lda	EqDone
+	beq	@2
+	stz	EqDone
+	stz	ExprLen
+	stz	ExprBuf
+@2	ldx	OSP
+	cpx	#OMax*2
+	bcc	@3
+	jmp	Beep
+@3	lda	#kLParen
+	sta	OStk,x
+	inx
+	inx
+	stx	OSP
+	ldx	PPSP			; remember where the group's text starts
+	lda	ExprLen
+	sta	ParenPos,x
+	inx
+	inx
+	stx	PPSP
+	lda	#OpenStr
+	jsr	ExprAddStr
+	lda	#1
+	sta	JustOp
+	stz	Entering
+	stz	OperLen
+	stz	OperBuf
+@out	rts
+
+RParenKey
+	ldx	PPSP			; any open group?
+	beq	@out
+	ldx	OSP			; "()": nothing in it to close
+	lda	OStk-2,x
+	cmp	#kLParen
+	bne	@go
+	lda	JustOp
+	beq	@go
+	jmp	Beep
+@go	jsr	CommitOperand
+@red	ldx	OSP
+	beq	@out
+	lda	OStk-2,x
+	cmp	#kLParen
+	beq	@close
+	jsr	ApplyTop
+	lda	ErrFlag
+	beq	@red
+	rts
+@close	dex
+	dex
+	stx	OSP
+	ldy	#XReg
+	jsr	PopV
+	lda	#CloseStr
+	jsr	ExprAddStr
+	ldx	PPSP			; the group's text becomes the operand
+	dex
+	dex
+	stx	PPSP
+	lda	ParenPos,x
+	sta	<dpTmp
+	tax
+	ldy	#0
+@cp	lda	ExprBuf,x
+	sta	OperBuf,y
+	and	#$00FF
+	beq	@cpd
+	inx
+	iny
+	bra	@cp
+@cpd	sty	OperLen
+	ldx	<dpTmp
+	stx	ExprLen
+	stz	ExprBuf,x
+	stz	JustOp
+	stz	Entering
+	lda	#1			; (for the next key: a number now
+	sta	Closed			; multiplies the group)
+	jsr	CheckX
+@out	rts
+
+EqualsKey
+	lda	OSP
+	ora	VSP
+	bne	@eval
+	lda	LastOp			; nothing pending: repeat the last
+	beq	@plain			; operation on X (2+3= 7= gives 10)
+	jmp	RepeatEq
+@plain	jsr	OperandText		; (on the tape too: "sqrt(2) =")
+	stz	ExprLen
+	stz	ExprBuf
+	lda	#OperBuf
+	jsr	ExprAddStr
+	jmp	FinishEq
+@eval	stz	LastOp			; (ApplyTop records the last step)
+	lda	#1
+	sta	InEquals
+@commit	jsr	CommitOperand
+@red	ldx	OSP
+	beq	@fin
+	lda	OStk-2,x
+	cmp	#kLParen
+	bne	@app
+	dex				; auto-close an open group
+	dex
+	stx	OSP
+	lda	#CloseStr
+	jsr	ExprAddStr
+	bra	@red
+@app	jsr	ApplyTop
+	lda	ErrFlag
+	beq	@red
+	stz	InEquals		; (X is the error; the tape gets it)
+	jmp	FinishEq
+@fin	stz	InEquals
+	stz	PPSP
+	ldy	#XReg
+	jsr	PopV
+	stz	VSP
+	stz	OSP
+	jmp	FinishEq
+
+RepeatEq				; X = X LastOp LastArg
+	stz	ExprLen
+	stz	ExprBuf
+	stz	OperLen
+	jsr	OperandText
+	lda	#OperBuf
+	jsr	ExprAddStr
+	lda	LastOp
+	sta	<dpOp
+	jsr	ExprAddOp
+	lda	#LastArg
+	ldx	#OperBuf
+	jsr	FormatShort
+	lda	#OperBuf
+	jsr	ExprAddStr
+	Mov10	XReg,OpA
+	lda	LastPct
+	beq	@abs
+	lda	#PctStr
+	jsr	ExprAddStr
+	Mov10	XReg,OpB		; +15%: 15% of this X
+	Mov10	LastArg,XReg
+	jsr	PctOf
+	Mov10	XReg,OpB
+	bra	@calc
+@abs	Mov10	LastArg,OpB
+@calc	lda	LastOp
+	jsr	Compute2
+	Mov10	OpA,XReg
+FinishEq
+	lda	#EqStr
+	jsr	ExprAddStr
+	lda	#1
+	sta	EqDone
+	stz	JustOp
+	stz	Entering
+	stz	OperLen
+	stz	OperBuf
+	jsr	CheckX
+	lda	#ExprBuf		; paper tape: expression, then result
+	jsr	TapeAdd
+	jsr	FormatX
+	lda	#ResultPfx
+	ldx	#DispStr
+	jsr	TapeAdd2
+	rts
+
+* ==================================================================
+* Unary functions
+* ==================================================================
+UnOpKey
+	lda	<dpOp
+	sec
+	sbc	#kFirstUn
+	asl	a
+	tax
+	lda	UnNames,x
+	jsr	WrapOperand
+	lda	EqDone
+	beq	@1
+	stz	EqDone
+	stz	ExprLen
+	stz	ExprBuf
+@1	lda	<dpOp
+	jsr	Compute1		; X = f(X)
+	stz	Entering
+	stz	JustOp
+	lda	#1
+	sta	LiftOK
+	jsr	CheckX
+	lda	RPNOn
+	beq	@out
+	stz	OperLen			; RPN shows no expression
+	stz	OperBuf
+@out	rts
+
+PctKey
+	lda	Mode
+	cmp	#mProg
+	beq	@out
+	lda	#PctName
+	jsr	WrapOperand
+	lda	RPNOn
+	bne	@ofY
+	ldx	OSP			; a percentage of the pending addend
+	beq	@plain
+	lda	OStk-2,x
+	cmp	#kAdd
+	beq	@ofTop
+	cmp	#kSub
+	bne	@plain
+@ofTop	jsr	TopToOpB
+	Mov10	XReg,PctRate		; (the rate, for a repeated "=")
+	lda	#1
+	sta	PctFlag
+	bra	@mul
+@ofY	Mov10	YReg,OpB
+@mul	jsr	PctOf
+	bra	@done
+@plain	Sane2	FDIVX,C100,XReg
+@done	stz	Entering
+	stz	JustOp
+	lda	#1
+	sta	LiftOK
+	jsr	CheckX
+@out	rts
+
+* PctOf: X = OpB x X / 100, dividing first if the product overflows.
+PctOf	Mov10	XReg,FT
+	Sane2	FMULX,OpB,XReg
+	lda	XReg+8
+	and	#$7FFF
+	cmp	#$7FFF
+	beq	@big
+	Sane2	FDIVX,C100,XReg
+	rts
+@big	Mov10	FT,XReg
+	Sane2	FDIVX,C100,XReg
+	Sane2	FMULX,OpB,XReg
+	rts
+
+TopToOpB
+	lda	VSP
+	sec
+	sbc	#10
+	clc
+	adc	#VStk
+	tax
+	ldy	#OpB
+	jmp	Copy10
+
+* ==================================================================
+* Memory, constants, toggles
+* ==================================================================
+MemClear
+	ldy	#MemReg
+	jsr	Zero10
+	stz	MemFlag
+	rts
+MemPlus	jsr	MemCommon
+	Sane2	FADDX,XReg,MemReg
+	bra	MemCheck
+MemMinus
+	jsr	MemCommon
+	Sane2	FSUBX,XReg,MemReg
+MemCheck
+	lda	MemReg+8		; too big to hold: memory stays as it
+	and	#$7FFF			; was
+	cmp	#$7FFF
+	bne	@ok
+	Mov10	FT2,MemReg
+	jmp	Beep
+@ok	lda	#1
+	sta	MemFlag
+	rts
+MemCommon
+	Mov10	MemReg,FT2
+	lda	Entering		; the number typed is finished, and
+	beq	@1			; still the operand: "5 m+ (2)" is 5 x 2
+	stz	Entering
+	lda	#1
+	sta	HaveX
+@1	lda	#1
+	sta	LiftOK
+	rts
+MemRecall
+	jsr	BeginValue
+	Mov10	MemReg,XReg
+	jmp	ValueDone
+
+PiKey	jsr	BeginValue
+	Mov10	ConstPi,XReg
+	lda	#PiName
+	jsr	OperAddStr
+	jmp	ValueDone
+EulerKey
+	jsr	BeginValue
+	Mov10	ConstE,XReg
+	lda	#EName
+	jsr	OperAddStr
+	jmp	ValueDone
+RandKey	jsr	BeginValue
+	Sane1	FRANDX,RandSeed
+	Mov10	RandSeed,XReg
+	Sane2	FDIVX,CRandM,XReg
+	jmp	ValueDone
+
+SecondKey
+	lda	Second
+	eor	#1
+	sta	Second
+	rts
+RadKey	lda	RadMode
+	eor	#1
+	sta	RadMode
+	rts
+
+HexKey	lda	#16
+	bra	SetBase
+DecKey	lda	#10
+	bra	SetBase
+OctKey	lda	#8
+SetBase	cmp	Base			; (the same base: the number being
+	beq	@same			; typed goes on)
+	sta	Base
+	lda	Entering		; (the number typed is finished, and
+	beq	@same			; an operand: "4 HEX (3)" is 4 x 3)
+	jsr	ValueDone
+@same	rts
+
+SepKey	lda	SepOn
+	eor	#1
+	sta	SepOn
+	rts
+
+TapeKey	lda	Is320			; (320-mode Programmer: no tape)
+	beq	@ok
+	lda	Mode
+	cmp	#mProg
+	bne	@ok
+	jmp	Beep
+@ok	lda	TapeOn
+	eor	#1
+	sta	TapeOn
+	jmp	ResizeWindow
+
+RPNKey	lda	ErrFlag			; (an error's X isn't a value to keep)
+	beq	@1
+	ldy	#XReg
+	jsr	Zero10
+@1	lda	RPNOn
+	eor	#1
+	sta	RPNOn
+	jsr	ClearKeepX
+	lda	#1
+	sta	LiftOK
+	rts
+
+CopyKey	jmp	CopyDisplay
+PasteKey
+	jmp	PasteNumber
+
+ModeBasicKey
+	lda	#mBasic
+	bra	SwitchMode
+ModeSciKey
+	lda	#mSci
+	bra	SwitchMode
+ModeProgKey
+	lda	#mProg
+SwitchMode				; A = new mode
+	cmp	Mode
+	bne	@chg
+	rts
+@chg	sta	<dpTmp4
+	stz	Entering
+	lda	ErrFlag
+	beq	@ok
+	ldy	#XReg
+	jsr	Zero10
+@ok	lda	Mode
+	cmp	#mProg
+	bne	@fromF
+	jsr	IntXToFloat		; leaving Programmer
+	bra	@set
+@fromF	lda	<dpTmp4
+	cmp	#mProg
+	bne	@set
+	jsr	FloatXToInt		; entering Programmer
+@set	lda	<dpTmp4
+	sta	Mode
+	stz	Second
+	jsr	ClearKeepX
+	lda	#1
+	sta	LiftOK
+	jmp	ResizeWindow
+
+FloatXToInt
+	lda	XReg+8			; NaN/inf -> 0
+	and	#$7FFF
+	cmp	#$7FFF
+	bne	@1
+	ldy	#XReg
+	jmp	Zero10
+@1	Sane1	FTINTX,XReg
+	lda	XReg+8
+	and	#$7FFF
+	cmp	#$3FFF+63
+	bcs	@wrap
+	Sane2	FX2C,XReg,FT		; |x| < 2^63: SANE converts it exactly
+	Mov10	FT,XReg
+	stz	XReg+8
+	rts
+@wrap	sec				; too big for 64 bits: the low 64 bits,
+	sbc	#$3FFF+63		; as Programmer's arithmetic wraps.  x
+	cmp	#64			; is the mantissa (an integer) times 2^n
+	bcs	@zero			; (not FX2C, which overflows, nor FREMX
+	tay				; by 2^64, which gets -2^63 wrong)
+@sh	dey
+	bmi	@sg
+	asl	XReg
+	rol	XReg+2
+	rol	XReg+4
+	rol	XReg+6
+	bra	@sh
+@sg	lda	XReg+8
+	stz	XReg+8
+	bpl	@out
+	jsr	XToA
+	jsr	I64Neg
+	jmp	AToX
+@out	rts
+@zero	ldy	#XReg
+	jmp	Zero10
+
+IntXToFloat
+	lda	XReg+6			; $8000000000000000 is -2^63 here, but
+	cmp	#$8000			; comp's NaN to SANE: build it directly
+	bne	@sane			; (the mantissa is already in place)
+	lda	XReg+4
+	ora	XReg+2
+	ora	XReg
+	bne	@sane
+	lda	#$C03E
+	sta	XReg+8
+	rts
+@sane	Mov10	XReg,FT
+	Sane2	FC2X,FT,XReg
+	rts
+
+* ==================================================================
+* RPN
+* ==================================================================
+RPNLift
+	Mov10	ZReg,TReg
+	Mov10	YReg,ZReg
+	Mov10	XReg,YReg
+	rts
+
+RPNEnter
+	stz	Entering
+	jsr	RPNLift
+	stz	LiftOK
+	jsr	FormatX
+	lda	#DispStr
+	jsr	TapeAdd
+	rts
+
+RPNBinary				; dpOp = operator: X = Y op X, drop
+	stz	Entering
+	Mov10	YReg,OpA
+	Mov10	XReg,OpB
+	lda	<dpOp
+	jsr	Compute2
+	Mov10	OpA,XReg
+	Mov10	ZReg,YReg
+	Mov10	TReg,ZReg
+	lda	#1
+	sta	LiftOK
+	jsr	CheckX
+	lda	<dpOp			; tape: "op result"
+	sec
+	sbc	#kFirstBin
+	asl	a
+	tax
+	lda	OpSyms,x
+	pha
+	jsr	FormatX
+	pla
+	ldx	#DispStr
+	jmp	TapeAdd2
+
+RPNSwap	stz	Entering
+	Mov10	XReg,FT
+	Mov10	YReg,XReg
+	Mov10	FT,YReg
+	lda	#1
+	sta	LiftOK
+	rts
+
+RPNRoll	stz	Entering
+	Mov10	XReg,FT
+	Mov10	YReg,XReg
+	Mov10	ZReg,YReg
+	Mov10	TReg,ZReg
+	Mov10	FT,TReg
+	lda	#1
+	sta	LiftOK
+	rts
+
+* ==================================================================
+* Errors
+* ==================================================================
+CheckX					; NaN or infinity in X -> error state
+	lda	Mode
+	cmp	#mProg
+	beq	@out
+	lda	XReg+8
+	and	#$7FFF
+	cmp	#$7FFF
+	bne	@zero
+	jmp	SetError
+@zero	ora	XReg			; normalise -0 to 0
+	ora	XReg+2
+	ora	XReg+4
+	ora	XReg+6
+	bne	@out
+	stz	XReg+8
+@out	rts
+
+SetError
+	lda	#1
+	sta	ErrFlag
+	stz	Entering
+	stz	JustOp
+	stz	VSP
+	stz	OSP
+	stz	PPSP
+	rts
+
+* ==================================================================
+* Expression text
+* ==================================================================
+ExprAddStr				; A = C string to append
+	sta	<dpStr
+	ldy	#0			; no room: the oldest text makes way
+@n	lda	(dpStr),y		; (the line and the tape show the end)
+	and	#$00FF
+	beq	@nd
+	iny
+	bra	@n
+@nd	tya
+	clc
+	adc	ExprLen
+	cmp	#ExprMax
+	bcc	@fit
+	sbc	#ExprMax-1
+	jsr	ExprShift
+@fit	ldx	ExprLen
+	ldy	#0
+@l	lda	(dpStr),y
+	and	#$00FF
+	beq	@d
+	cpx	#ExprMax-1
+	bcs	@d
+	Short8
+	sta	ExprBuf,x
+	Long16
+	inx
+	iny
+	bra	@l
+@d	stx	ExprLen
+	stz	ExprBuf,x
+	rts
+
+* ExprShift: drop the first A characters of the expression; what
+* points into it (open groups, the last operator) moves with it.
+ExprShift
+	cmp	ExprLen
+	bcc	@k
+	lda	ExprLen
+@k	sta	ShK
+	cmp	#0
+	beq	@out
+	tax
+	ldy	#0
+@mv	cpx	ExprLen
+	bcs	@md
+	Short8
+	lda	ExprBuf,x
+	sta	ExprBuf,y
+	Long16
+	inx
+	iny
+	bra	@mv
+@md	sty	ExprLen
+	tyx
+	stz	ExprBuf,x
+	ldx	#0
+@pp	cpx	PPSP
+	bcs	@op
+	lda	ParenPos,x
+	sec
+	sbc	ShK
+	bcs	@ps
+	lda	#0
+@ps	sta	ParenPos,x
+	inx
+	inx
+	bra	@pp
+@op	lda	OpPos
+	sec
+	sbc	ShK
+	bcs	@os
+	lda	#0
+@os	sta	OpPos
+@out	rts
+ShK	dc.w	0
+
+OperAddStr
+	sta	<dpStr
+	ldx	OperLen
+	ldy	#0
+@l	lda	(dpStr),y
+	and	#$00FF
+	beq	@d
+	cpx	#ExprMax-1
+	bcs	@d
+	Short8
+	sta	OperBuf,x
+	Long16
+	inx
+	iny
+	bra	@l
+@d	stx	OperLen
+	stz	OperBuf,x
+	rts
+
+ExprAddOp				; dpOp = operator
+	lda	ExprLen			; (ExprDropOp: where it began -- a full
+	sta	OpPos			; line may not have taken all of it)
+	lda	<dpOp
+	sec
+	sbc	#kFirstBin
+	asl	a
+	tax
+	lda	OpSyms,x
+	jmp	ExprAddStr
+
+ExprDropOp				; remove the trailing operator symbol
+	ldx	OpPos
+	cpx	ExprLen
+	bcs	@out
+	stx	ExprLen
+	stz	ExprBuf,x
+@out	rts
+OpPos	dc.w	0
+
+* ==================================================================
+* Constants (computed once with SANE)
+* ==================================================================
+InitConsts
+	Mov10	C1,ConstPi			; pi = 4 atan 1
+	Sane1	FATANX,ConstPi
+	Sane2	FMULX,C2,ConstPi
+	Sane2	FMULX,C2,ConstPi
+	Mov10	C1,ConstE			; e = exp 1
+	Sane1	FEXPX,ConstE
+	Mov10	C10,KLn10		; ln 10
+	Sane1	FLNX,KLn10
+	Mov10	C2,KLn2			; ln 2
+	Sane1	FLNX,KLn2
+	Mov10	ConstPi,KDeg		; pi/180
+	Sane2	FDIVX,C180,KDeg
+	Mov10	ConstPi,KHalfPi
+	Sane2	FDIVX,C2,KHalfPi
+	pha				; random seed from the tick count
+	pha
+	_TickCount
+	pla
+	plx
+	ora	#1
+	and	#$7FFF
+	sta	SeedInt
+	Sane2	FI2X,SeedInt,RandSeed
+	rts
+
+* ==================================================================
+* State
+* ==================================================================
+VMax		EQU	24
+OMax		EQU	24
+ExprMax		EQU	160
+
+Mode		dc.w	0
+Second		dc.w	0
+RadMode		dc.w	0
+RPNOn		dc.w	0
+TapeOn		dc.w	0
+SepOn		dc.w	1
+Base		dc.w	10
+ErrFlag		dc.w	0
+Entering	dc.w	0
+JustOp		dc.w	0
+EqDone		dc.w	0
+LiftOK		dc.w	0
+MemFlag		dc.w	0
+LastOp		dc.w	0
+LastPct		dc.w	0		; LastArg is a percentage (+ or -)
+PctFlag		dc.w	0		; PctKey -> next key (KeyFlags)
+PctPend		dc.w	0
+Closed		dc.w	0		; RParenKey -> next key
+WasClosed	dc.w	0
+HaveX		dc.w	0		; X is a finished operand (ValueDone)
+ProgTwice	dc.w	0		; ProgDigit: the digit goes in twice
+BeepN		dc.w	0		; beeps so far
+InEquals	dc.w	0		; ApplyTop: record the repeat
+SeedInt		dc.w	0
+
+XReg		ds.b	10
+YReg		ds.b	10
+ZReg		ds.b	10
+TReg		ds.b	10
+MemReg		ds.b	10
+LastArg		ds.b	10
+PctRate		ds.b	10
+OpA		ds.b	10
+OpB		ds.b	10
+FT		ds.b	10
+FT2		ds.b	10
+ConstPi		ds.b	10
+ConstE		ds.b	10
+KLn10		ds.b	10
+KLn2		ds.b	10
+KDeg		ds.b	10
+KHalfPi		ds.b	10
+RandSeed	ds.b	10
+
+VStk		ds.b	VMax*10
+VSP		dc.w	0
+OStk		ds.w	OMax
+OSP		dc.w	0
+SavVStk		ds.b	VMax*10		; SaveStacks
+SavVSP		dc.w	0
+SavOStk		ds.w	OMax
+SavOSP		dc.w	0
+ParenPos	ds.w	OMax
+PPSP		dc.w	0
+
+EntMax		EQU	30
+EntBuf		ds.b	40
+EntLen		dc.w	0
+EntDot		dc.w	0
+EntNeg		dc.w	0
+EntExpOn	dc.w	0
+EntExp		ds.b	6
+EntExpLen	dc.w	0
+EntExpNeg	dc.w	0
+
+DecRec		ds.b	34		; SANE decimal: sgn, exp, sig (Pascal)
+DecForm		dc.w	0,16		; style (0 = float), digits
+
+	dc.b	'CaLcExPr'
+ExprBuf		ds.b	ExprMax+2
+ExprLen		dc.w	0
+OperBuf		ds.b	ExprMax+2
+OperLen		dc.w	0
+Scratch		ds.b	ExprMax+2
+
+* operator symbols, by kFirstBin..kLastBin
+OpSyms	dc.w	SymAdd,SymSub,SymMul,SymDiv,SymPow,SymYPow,SymRoot,SymLogY
+	dc.w	SymAnd,SymOr,SymXor,SymNor,SymShl,SymShr,SymMod
+SymAdd	dc.b	'+',0
+SymSub	dc.b	'-',0
+SymMul	dc.b	'x',0
+SymDiv	dc.b	'/',0
+SymPow	dc.b	'^',0
+SymYPow	dc.b	' y^x ',0
+SymRoot	dc.b	' root ',0
+SymLogY	dc.b	' log base ',0
+SymAnd	dc.b	' AND ',0
+SymOr	dc.b	' OR ',0
+SymXor	dc.b	' XOR ',0
+SymNor	dc.b	' NOR ',0
+SymShl	dc.b	'<<',0
+SymShr	dc.b	'>>',0
+SymMod	dc.b	' mod ',0
+
+* function names for the expression line, by kFirstUn..kLastUn
+UnNames	dc.w	NSq,NCube,NExp,NTenX,NInv,NSqrt,NCbrt,NLn,NLog,NFact
+	dc.w	NSin,NCos,NTan,NSinh,NCosh,NTanh,NASin,NACos,NATan
+	dc.w	NASinh,NACosh,NATanh,NTwoX,NLog2
+	dc.w	NShl,NShr,NRol,NRor,NTwos,NOnes,NBSwap,NWSwap
+NSq	dc.b	'sqr(',0
+NCube	dc.b	'cube(',0
+NExp	dc.b	'exp(',0
+NTenX	dc.b	'10^(',0
+NInv	dc.b	'1/(',0
+NSqrt	dc.b	'sqrt(',0
+NCbrt	dc.b	'cbrt(',0
+NLn	dc.b	'ln(',0
+NLog	dc.b	'log(',0
+NFact	dc.b	'fact(',0
+NSin	dc.b	'sin(',0
+NCos	dc.b	'cos(',0
+NTan	dc.b	'tan(',0
+NSinh	dc.b	'sinh(',0
+NCosh	dc.b	'cosh(',0
+NTanh	dc.b	'tanh(',0
+NASin	dc.b	'asin(',0
+NACos	dc.b	'acos(',0
+NATan	dc.b	'atan(',0
+NASinh	dc.b	'asinh(',0
+NACosh	dc.b	'acosh(',0
+NATanh	dc.b	'atanh(',0
+NTwoX	dc.b	'2^(',0
+NLog2	dc.b	'log2(',0
+NShl	dc.b	'shl(',0
+NShr	dc.b	'shr(',0
+NRol	dc.b	'rol(',0
+NRor	dc.b	'ror(',0
+NTwos	dc.b	'neg(',0
+NOnes	dc.b	'not(',0
+NBSwap	dc.b	'bswap(',0
+NWSwap	dc.b	'wswap(',0
+NegName	dc.b	'-(',0
+PctName	dc.b	'pct(',0
+PiName	dc.b	'pi',0
+EName	dc.b	'e',0
+OpenStr	dc.b	'(',0
+CloseStr	dc.b	')',0
+EqStr	dc.b	' =',0
+PctStr	dc.b	'%',0
+ResultPfx	dc.b	'= ',0
+
+* extended-precision constants (IEEE 80-bit, little-endian)
+C1	dc.b	$00,$00,$00,$00,$00,$00,$00,$80,$FF,$3F
+C2	dc.b	$00,$00,$00,$00,$00,$00,$00,$80,$00,$40
+C3	dc.b	$00,$00,$00,$00,$00,$00,$00,$C0,$00,$40
+C10	dc.b	$00,$00,$00,$00,$00,$00,$00,$A0,$02,$40
+C90	dc.b	$00,$00,$00,$00,$00,$00,$00,$B4,$05,$40
+C180	dc.b	$00,$00,$00,$00,$00,$00,$00,$B4,$06,$40
+C360	dc.b	$00,$00,$00,$00,$00,$00,$00,$B4,$07,$40
+C100	dc.b	$00,$00,$00,$00,$00,$00,$00,$C8,$05,$40
+CRandM	dc.b	$00,$00,$00,$00,$FE,$FF,$FF,$FF,$1D,$40

@@ -1,0 +1,69 @@
+*	calc.aii -- Calculator, a New Desk Accessory for the Apple IIgs.
+*
+*	A modern calculator in the spirit of the one on today's Mac:
+*	Basic, Scientific and Programmer modes, algebraic entry with
+*	operator precedence and parentheses (or RPN), memory keys, a
+*	second-function layer, degrees/radians, a paper tape, thousands
+*	separators, full keyboard entry and Copy/Paste through the Scrap
+*	Manager.  Floating point is SANE extended precision (toolset 10);
+*	Programmer mode works on 64-bit two's-complement integers.
+*
+*	Built only with the gsasm toolchain (AsmIIgs/LinkIIgs/RezIIgs via
+*	gsmake; see ../makefile).  Original code: Apple's interface files
+*	(M16.*, E16.SANE) supply tool-call macros and equates only.
+
+	CASE	OFF
+	PRINT	OFF
+	INCLUDE	'M16.Locator'
+	INCLUDE	'M16.Memory'
+	INCLUDE	'M16.QuickDraw'
+	INCLUDE	'M16.Font'
+	INCLUDE	'M16.Event'
+	INCLUDE	'M16.Window'
+	INCLUDE	'M16.Menu'
+	INCLUDE	'M16.Desk'
+	INCLUDE	'M16.Scrap'
+	INCLUDE	'M16.MiscTool'
+	INCLUDE	'E16.SANE'
+	INCLUDE	'M16.SANE'
+	PRINT	ON
+
+	INCLUDE	'equates.aii'
+
+*	The Desk Manager finds the NDA's four entry points, its run period,
+*	event mask and Apple-menu text at the very start of the load file.
+NDAHeader	PROC	EXPORT
+	IMPORT	DAOpen
+	IMPORT	DAClose
+	IMPORT	DAAction
+	IMPORT	DAInit
+	dc.l	DAOpen
+	dc.l	DAClose
+	dc.l	DAAction
+	dc.l	DAInit
+	dc.w	1			; period: run actions every tick (a typed
+					; key's highlight is released from one)
+	dc.w	$016E			; mouse up/down, keys, update, activate
+	dc.b	'--Calculator\H**',0	; Apple-menu item
+	ENDP
+
+Calc	PROC
+	LONGA	ON
+	LONGI	ON
+	ENTRY	DAOpen
+	ENTRY	DAClose
+	ENTRY	DAAction
+	ENTRY	DAInit
+
+	INCLUDE	'nda.aii'
+	INCLUDE	'draw.aii'
+	INCLUDE	'engine.aii'
+	INCLUDE	'math.aii'
+	INCLUDE	'fmt.aii'
+	INCLUDE	'int64.aii'
+	INCLUDE	'layout.aii'
+	INCLUDE	'glyphs.aii'
+	INCLUDE	'canvas.aii'
+	ENDP
+
+	END

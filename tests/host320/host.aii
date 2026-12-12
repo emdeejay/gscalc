@@ -1,0 +1,157 @@
+*	host.aii -- Host320, a minimal 320-mode desktop application.
+*
+*	It exists to test the Calculator NDA in 320 mode: nothing on the
+*	System 6.0.1 disks runs there.  The test disk installs it as
+*	System/Start in place of the Finder.  It starts the toolbox in
+*	320 mode, puts up an Apple menu (with the desk accessories) and a
+*	File menu with Quit, and runs TaskMaster.
+*
+*	If the boot volume has a file named NoFontMgr, the Font Manager is
+*	left out of the tool list, as many 320-mode programs (games, paint
+*	programs) leave it out; the NDA then has to do without it.
+
+	CASE	OFF
+	PRINT	OFF
+	INCLUDE	'M16.Locator'
+	INCLUDE	'M16.Memory'
+	INCLUDE	'M16.QuickDraw'
+	INCLUDE	'M16.Event'
+	INCLUDE	'M16.Window'
+	INCLUDE	'M16.Menu'
+	INCLUDE	'M16.Desk'
+	INCLUDE	'M16.MiscTool'
+	INCLUDE	'M16.GSOS'
+	INCLUDE	'E16.Window'
+	PRINT	ON
+
+Host	PROC
+	LONGA	ON
+	LONGI	ON
+	phk
+	plb
+	_TLStartUp
+	pha
+	_MMStartUp
+	pla
+	sta	MyID
+	_GetFileInfoGS	NoFMParm	; NoFontMgr present -> no Font Manager
+	bcs	@fm
+	lda	#(ToolsNoFM-ToolList)/4
+	sta	SSRec+10
+@fm	pha				; StartUpTools -> StartStop ref (long)
+	pha
+	lda	MyID
+	pha
+	pea	0			; refDescriptor: pointer
+	pea	SSRec>>16
+	pea	SSRec
+	_StartUpTools
+	bcc	@up
+	pha				; error code
+	pea	0
+	pea	0
+	_SysFailMgr
+@up	pla
+	sta	SSRef
+	pla
+	sta	SSRef+2
+
+	pha				; File menu, then the Apple menu in
+	pha				; front of it
+	pea	FileMenu>>16
+	pea	FileMenu
+	_NewMenu
+	pea	0
+	_InsertMenu
+	pha
+	pha
+	pea	AppleMenu>>16
+	pea	AppleMenu
+	_NewMenu
+	pea	0
+	_InsertMenu
+	pea	1
+	_FixAppleMenu
+	pha
+	_FixMenuBar
+	pla
+	_DrawMenuBar
+	_InitCursor
+
+@loop	pha
+	pea	$FFFF
+	pea	TaskRec>>16
+	pea	TaskRec
+	_TaskMaster
+	pla
+	cmp	#wInMenuBar
+	beq	@menu
+	cmp	#wInSpecial
+	beq	@menu
+	bra	@loop
+@menu	lda	TaskRec+16		; item ID
+	cmp	#258
+	beq	@quit
+	pea	0			; unhighlight the title
+	lda	TaskRec+18		; menu ID
+	pha
+	_HiliteMenu
+	bra	@loop
+
+@quit	pea	0
+	lda	SSRef+2
+	pha
+	lda	SSRef
+	pha
+	_ShutDownTools
+	_QuitGS	QuitParm
+	brk	$00
+
+* ------------------------------------------------------------------
+MyID		dc.w	0
+SSRef		dc.l	0
+
+SSRec		dc.w	0		; flags
+		dc.w	$0000		; videoMode: 320
+		dc.w	0		; resFileID
+		dc.l	0		; dPageHandle (StartUpTools fills it)
+		dc.w	(ToolsEnd-ToolList)/4	; numTools (patched for NoFontMgr)
+ToolList	dc.w	3,$0100		; Miscellaneous Tool Set
+		dc.w	4,$0100		; QuickDraw II
+		dc.w	5,$0100		; Desk Manager
+		dc.w	6,$0100		; Event Manager
+		dc.w	11,$0100	; Integer Math
+		dc.w	14,$0100	; Window Manager
+		dc.w	15,$0100	; Menu Manager
+		dc.w	16,$0100	; Control Manager
+		dc.w	18,$0100	; QuickDraw II Auxiliary
+		dc.w	20,$0100	; LineEdit
+		dc.w	21,$0100	; Dialog Manager
+		dc.w	22,$0100	; Scrap Manager
+		dc.w	28,$0100	; List Manager
+ToolsNoFM	dc.w	27,$0100	; Font Manager (last: left off for NoFontMgr)
+ToolsEnd
+
+NoFMParm	dc.w	2		; GetFileInfoGS: pCount
+		dc.l	NoFMPath
+		dc.w	0		; access
+NoFMPath	dc.w	11
+		dc.b	'*/NoFontMgr'
+
+QuitParm	dc.w	2
+		dc.l	0		; pathname: back to the launcher
+		dc.w	0		; flags
+
+TaskRec		ds.b	16		; EventRecord
+		dc.l	0		; wmTaskData
+		dc.l	$00001FFF	; wmTaskMask: everything up to tmSpecial
+
+AppleMenu	dc.b	'>>@\XN1',13
+		dc.b	'--About Host320\N256',13
+		dc.b	'---\N257D',13
+		dc.b	'.'
+FileMenu	dc.b	'>> File \N2',13
+		dc.b	'--Quit\N258*Qq',13
+		dc.b	'.'
+	ENDP
+	END

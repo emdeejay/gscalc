@@ -1,0 +1,992 @@
+*	fmt.aii -- turning values into text (display, expression line,
+*	tape, clipboard) and clipboard text back into a value.
+
+* ------------------------------------------------------------------
+* FormatX: the main display string for X -> DispStr.
+* FmtLimit (if nonzero) caps the significant digits; the drawing
+* code lowers it until the number fits the display.
+* ------------------------------------------------------------------
+FormatX
+	lda	SepOn
+	ldx	NoSep			; (DrawDisplay: Programmer too wide)
+	beq	@sep
+	lda	#0
+@sep	sta	FmtSep
+	lda	ErrFlag
+	beq	@ok
+	ldx	#0			; "Not a number"
+@nan	lda	NaNStr,x
+	sta	DispStr,x
+	inx
+	inx
+	cpx	#14
+	bcc	@nan
+	rts
+@ok	lda	Entering
+	beq	@val
+	lda	Mode
+	cmp	#mProg
+	beq	@val
+	jsr	FmtEntry
+	bra	@copy
+@val	lda	#XReg
+	sta	FmtSrc
+	jsr	MaxDigits
+	ldx	FmtLimit
+	beq	@n
+	txa
+@n	sta	FmtN
+	jsr	FmtValue
+@copy	ldx	#DispStr
+	jmp	FmtCopyOut
+
+* FormatShort: A = slot, X = destination buffer; no separators.
+FormatShort
+	sta	FmtSrc
+	stx	FmtDst
+	stz	FmtSep
+	jsr	MaxDigits
+	sta	FmtN
+	jsr	FmtValue
+	ldx	FmtDst
+FmtCopyOut				; FmtBuf -> X (C string)
+	stx	<dpPtr
+	ldy	#0
+@l	lda	FmtBuf,y
+	and	#$00FF
+	Short8
+	sta	(dpPtr),y
+	Long16
+	beq	@d
+	iny
+	bra	@l
+@d	rts
+
+* ------------------------------------------------------------------
+* FmtValue: the slot at FmtSrc -> FmtBuf, FmtN digits, FmtSep.
+* ------------------------------------------------------------------
+FmtValue
+	stz	FmtLen
+	lda	Mode
+	cmp	#mProg
+	bne	@float
+	jmp	FmtInt
+@float	ldx	FmtSrc
+	lda	|8,x
+	and	#$7FFF
+	cmp	#$7FFF
+	bne	@fin
+	ldx	#0
+@nan	lda	NaNStr,x
+	sta	FmtBuf,x
+	inx
+	inx
+	cpx	#14
+	bcc	@nan
+	rts
+@fin	lda	FmtN
+	sta	DecForm+2
+	stz	DecForm
+	PushPtr	DecForm
+	pea	DAOpen>>16		; (our bank)
+	lda	FmtSrc
+	pha
+	PushPtr	DecRec
+	FX2DEC
+	lda	DecRec+4		; n = sig length
+	and	#$00FF
+	sta	<dpLen
+	lda	DecRec+5
+	and	#$00FF
+	cmp	#'0'
+	bne	@nz
+	lda	#'0'
+	jmp	PutChEnd
+@nz	lda	DecRec+2		; exponent
+	sta	<dpPos
+@strip	lda	<dpLen			; drop trailing zeros
+	cmp	#2
+	bcc	@stripd
+	tax
+	lda	DecRec+4,x
+	and	#$00FF
+	cmp	#'0'
+	bne	@stripd
+	dec	<dpLen
+	inc	<dpPos
+	bra	@strip
+@stripd	lda	DecRec			; sign
+	and	#$00FF
+	beq	@pos
+	lda	#'-'
+	jsr	PutCh
+@pos	lda	<dpLen			; p = n + exp (digits before the point)
+	clc
+	adc	<dpPos
+	sta	<dpPos
+	bmi	@small
+	beq	@small
+	cmp	FmtN
+	beq	@fixed
+	bcc	@fixed
+	jmp	@sci
+@small	lda	<dpLen			; 0.000ddd if n - p <= N
+	sec
+	sbc	<dpPos
+	cmp	FmtN
+	beq	@zfix
+	bcc	@zfix
+	jmp	@sci
+@zfix	lda	#'0'
+	jsr	PutCh
+	lda	#'.'
+	jsr	PutCh
+	lda	<dpPos
+@zl	beq	@zd
+	pha
+	lda	#'0'
+	jsr	PutCh
+	pla
+	inc	a
+	bra	@zl
+@zd	ldx	#0
+@zdl	cpx	<dpLen
+	bcs	@end
+	lda	DecRec+5,x
+	jsr	PutChX
+	inx
+	bra	@zdl
+@fixed	ldx	#0			; integer part, with separators
+@il	cpx	<dpPos
+	bcs	@ifin
+	txa
+	beq	@nosep
+	lda	FmtSep
+	beq	@nosep
+	lda	<dpPos			; a comma where (p - i) mod 3 == 0
+	stx	<dpTmp
+	sec
+	sbc	<dpTmp
+@m3	cmp	#3
+	bcc	@chk
+	sbc	#3
+	bra	@m3
+@chk	cmp	#0
+	bne	@nosep
+	lda	#','
+	jsr	PutChX
+@nosep	lda	#'0'			; digits past n are zeros
+	cpx	<dpLen
+	bcs	@dig
+	lda	DecRec+5,x
+@dig	jsr	PutChX
+	inx
+	bra	@il
+@ifin	cpx	<dpLen
+	bcs	@end
+	lda	#'.'
+	jsr	PutChX
+@fl	cpx	<dpLen
+	bcs	@end
+	lda	DecRec+5,x
+	jsr	PutChX
+	inx
+	bra	@fl
+@end	jmp	PutEnd
+@sci	lda	DecRec+5		; d.ddd e+-x
+	jsr	PutCh
+	lda	<dpLen
+	cmp	#2
+	bcc	@noFrac
+	lda	#'.'
+	jsr	PutCh
+	ldx	#1
+@sl	cpx	<dpLen
+	bcs	@noFrac
+	lda	DecRec+5,x
+	jsr	PutChX
+	inx
+	bra	@sl
+@noFrac	lda	#'e'
+	jsr	PutCh
+	lda	<dpPos
+	dec	a
+	bpl	@ep
+	pha
+	lda	#'-'
+	jsr	PutCh
+	pla
+	eor	#$FFFF
+	inc	a
+@ep	jsr	PutDec
+	jmp	PutEnd
+
+* PutDec: A (0..65535) in decimal.
+PutDec
+	ldx	#0
+@div	stx	<dpTmp2
+	sta	<dpA			; reuse I64DivSmall on a zero-extended A
+	stz	<dpA+2
+	stz	<dpA+4
+	stz	<dpA+6
+	lda	#10
+	jsr	I64DivSmall
+	ldx	<dpTmp2
+	clc
+	adc	#'0'
+	sta	DigStk,x
+	inx
+	lda	<dpA
+	bne	@div
+@out	dex
+	bmi	@d
+	lda	DigStk,x
+	phx
+	jsr	PutCh
+	plx
+	bra	@out
+@d	rts
+
+PutChX	phx				; PutCh preserving X
+	jsr	PutCh
+	plx
+	rts
+PutCh	and	#$00FF
+	ldx	FmtLen
+	cpx	#FmtMax
+	bcs	@full
+	Short8
+	sta	FmtBuf,x
+	Long16
+	inx
+	stx	FmtLen
+@full	rts
+PutChEnd
+	jsr	PutCh
+PutEnd	ldx	FmtLen
+	stz	FmtBuf,x
+	rts
+
+* ------------------------------------------------------------------
+* Programmer mode: 64-bit integer in Base (signed in decimal).
+* ------------------------------------------------------------------
+FmtInt
+	ldx	FmtSrc
+	lda	|0,x
+	sta	<dpA
+	lda	|2,x
+	sta	<dpA+2
+	lda	|4,x
+	sta	<dpA+4
+	lda	|6,x
+	sta	<dpA+6
+	lda	Base
+	cmp	#10
+	bne	@uns
+	lda	<dpA+6
+	bpl	@uns
+	jsr	I64Neg
+	lda	#'-'
+	jsr	PutCh
+@uns	stz	<dpCnt			; digits produced (pushed to DigStk)
+@div	lda	Base
+	jsr	I64DivSmall
+	tax
+	lda	HexDigs,x
+	and	#$00FF
+	ldx	<dpCnt
+	sta	DigStk,x
+	inx
+	inx
+	stx	<dpCnt
+	lda	<dpA
+	ora	<dpA+2
+	ora	<dpA+4
+	ora	<dpA+6
+	bne	@div
+	lda	#3			; group size: 3 decimal, 4 hex, none octal
+	ldx	Base
+	cpx	#16
+	bne	@g
+	lda	#4
+@g	sta	<dpTmp5
+	lda	<dpCnt
+	lsr	a
+	sta	<dpTmp3			; digits remaining
+@out	ldx	<dpCnt
+	beq	@d
+	dex
+	dex
+	stx	<dpCnt
+	lda	DigStk,x
+	jsr	PutCh
+	dec	<dpTmp3
+	beq	@d
+	lda	FmtSep
+	beq	@out
+	lda	Base
+	cmp	#8
+	beq	@out
+	lda	<dpTmp3			; separator when remaining % group == 0
+@mod	cmp	<dpTmp5
+	bcc	@m
+	sbc	<dpTmp5
+	bra	@mod
+@m	cmp	#0
+	bne	@out
+	lda	#','
+	ldx	Base
+	cpx	#16
+	bne	@sep
+	lda	#' '
+@sep	jsr	PutCh
+	bra	@out
+@d	jmp	PutEnd
+
+* ------------------------------------------------------------------
+* FmtEntry: the number as typed (float modes) -> FmtBuf.
+* ------------------------------------------------------------------
+FmtEntry
+	stz	FmtLen
+	lda	EntNeg
+	beq	@1
+	lda	#'-'
+	jsr	PutCh
+@1	ldx	#0			; count integer digits
+@cnt	cpx	EntLen
+	bcs	@cd
+	lda	EntBuf,x
+	and	#$00FF
+	cmp	#'.'
+	beq	@cd
+	inx
+	bra	@cnt
+@cd	stx	<dpPos
+	ldx	EntLen
+	bne	@2
+	lda	#'0'			; nothing typed yet (e.g. after EE)
+	jsr	PutCh
+@2	ldx	#0
+@l	cpx	EntLen
+	bcs	@exp
+	cpx	<dpPos
+	bcs	@raw
+	txa
+	beq	@raw
+	lda	FmtSep			; (SepOn, unless the display had no room)
+	beq	@raw
+	lda	<dpPos
+	stx	<dpTmp
+	sec
+	sbc	<dpTmp
+@m3	cmp	#3
+	bcc	@c
+	sbc	#3
+	bra	@m3
+@c	cmp	#0
+	bne	@raw
+	lda	#','
+	jsr	PutChX
+@raw	lda	EntBuf,x
+	jsr	PutChX
+	inx
+	bra	@l
+@exp	lda	EntExpOn
+	beq	@done
+	lda	#'e'
+	jsr	PutCh
+	lda	EntExpNeg
+	beq	@ed
+	lda	#'-'
+	jsr	PutCh
+@ed	ldx	#0
+@el	cpx	EntExpLen
+	bcs	@done
+	lda	EntExp,x
+	jsr	PutChX
+	inx
+	bra	@el
+@done	jmp	PutEnd
+
+* ------------------------------------------------------------------
+* Clipboard
+* ------------------------------------------------------------------
+CopyDisplay
+	lda	SepOn			; copy the plain number
+	pha
+	stz	SepOn
+	stz	FmtLimit
+	jsr	FormatX
+	pla
+	sta	SepOn
+	ldx	#0
+@len	lda	DispStr,x
+	and	#$00FF
+	beq	@ld
+	inx
+	bra	@len
+@ld	stx	<dpTmp
+	_ZeroScrap
+	pea	0			; PutScrap(numBytes, type 0 = text, ptr)
+	lda	<dpTmp
+	pha
+	pea	0
+	PushPtr	DispStr
+	_PutScrap
+	stz	DispOK			; (DispStr is the plain form now: have
+	jmp	Refresh			; the display work out its own again)
+
+PBuf	ds.b	62			; the scrap's text (at most 60)
+ScrapH	dc.l	0			; its handle (the test harness plants text)
+PLen	dc.w	0
+PPos	dc.w	0
+PSign	dc.w	0			; bit 0 the number's '-', bit 1 the exponent's
+PExp	dc.w	0			; the exponent typed after "e"
+PAdj	dc.w	0			; ...and the point's place
+PDot	dc.w	0			; seen the point
+PInExp	dc.w	0			; seen the "e"
+PSticky	dc.w	0			; a digit past PDigs wasn't 0
+PVal	ds.b	10			; the number
+PDigs	EQU	27			; significant digits kept (SANE takes 28)
+
+* PasteNumber: the scrap's text, if it is one number, becomes X -- as
+* a value, like a recalled one, with all its digits whatever the mode
+* shows or lets you type.  Otherwise (not a number, or one this mode
+* can't hold) nothing changes.
+PasteNumber
+	pha				; GetScrapSize(text)
+	pha
+	pea	0
+	_GetScrapSize
+	pla
+	plx
+	bcc	@have
+@none	rts
+@have	cpx	#0			; (a number is never this long: refuse
+	bne	@long			; it whole rather than cut it)
+	cmp	#61
+	bcc	@sz2
+@long	jmp	Beep
+@sz2	sta	<dpLen
+	beq	@none
+	pha				; GetScrapHandle(text)
+	pha
+	pea	0
+	_GetScrapHandle
+	pla
+	sta	<dpPtr2
+	sta	ScrapH
+	pla
+	sta	<dpPtr2+2
+	sta	ScrapH+2
+	bcc	@deref
+	rts
+@deref	lda	[dpPtr2]		; dereference
+	sta	<dpPtr
+	ldy	#2
+	lda	[dpPtr2],y
+	sta	<dpPtr+2
+	ldy	#0			; into our own buffer (byte by byte:
+	Short8				; nothing past the text is read)
+@cp	lda	[dpPtr],y
+	sta	PBuf,y
+	iny
+	cpy	<dpLen
+	bcc	@cp
+	Long16
+	lda	<dpLen
+	sta	PLen
+	jsr	PasteValid		; one number, or nothing changes
+	bcs	@bad
+	lda	Mode
+	cmp	#mProg
+	beq	@int
+	jsr	PasteFloat		; -> FT
+	bra	@chk
+@int	jsr	PasteInt
+@chk	bcc	@take
+@bad	jmp	Beep
+@take	jsr	SignStuck		; ("(-" with no room for "0 -")
+	bcs	@bad
+	jsr	KeyFlags		; (as a key would: "(4)" then 5 is 4 x 5)
+	lda	ErrFlag
+	beq	@go
+	jsr	ClearAll
+@go	jsr	SignToSub		; "(-" then a pasted number
+	lda	Entering		; replacing a number being typed: RPN
+	beq	@new			; lifted the stack for that one
+	stz	LiftOK
+	stz	Entering
+@new	Mov10	FT,PVal			; (what follows may calculate)
+	lda	WasClosed		; "(4)" then a pasted 5: 4 x 5
+	beq	@val
+	jsr	ImplicitMul
+	lda	JustOp			; (an error, or no room for the "x")
+	beq	@done
+@val	jsr	BeginValue
+	Mov10	PVal,XReg
+	jsr	ValueDone
+@done	jmp	Refresh
+
+* PasteFloat: PBuf (valid) -> FT.  C set if extended can't hold it.
+PasteFloat
+	stz	PSign
+	stz	PExp
+	stz	PAdj
+	stz	PDot
+	stz	PInExp
+	stz	PPos
+	stz	PSticky
+	stz	DecRec+4		; (digits so far, in the low byte)
+@next	ldy	PPos
+	cpy	PLen
+	bcc	@ch
+	brl	@end
+@ch	lda	PBuf,y
+	and	#$00FF
+	inc	PPos
+	cmp	#'-'
+	bne	@1
+	lda	#1
+	ldx	PInExp
+	beq	@sg
+	lda	#2
+@sg	tsb	PSign
+	bra	@next
+@1	cmp	#'.'
+	bne	@2
+	inc	PDot
+	bra	@next
+@2	cmp	#'e'
+	beq	@e
+	cmp	#'E'
+	bne	@3
+@e	inc	PInExp
+	bra	@next
+@3	sec
+	sbc	#'0'
+	cmp	#10
+	bcs	@next			; (spaces, commas, "+", "$")
+	ldx	PInExp
+	beq	@mant
+	sta	<dpTmp			; exponent = exponent x 10 + d
+	lda	PExp
+	asl	a
+	asl	a
+	adc	PExp
+	asl	a
+	adc	<dpTmp
+	sta	PExp
+	bra	@next
+@mant	tay
+	lda	DecRec+4
+	and	#$00FF
+	tax
+	bne	@keep
+	cpy	#0			; a leading zero: only its place
+	bne	@keep
+	lda	PDot
+	beq	@nxt
+	dec	PAdj
+	bra	@nxt
+@keep	cpx	#PDigs
+	bcs	@drop
+	tya
+	clc
+	adc	#'0'
+	Short8
+	sta	DecRec+5,x
+	inc	DecRec+4
+	Long16
+	lda	PDot
+	beq	@nxt
+	dec	PAdj
+	bra	@nxt
+@drop	tya				; past what SANE takes: remembered if
+	tsb	PSticky			; not 0, and an integer digit still
+	lda	PDot			; moves the point
+	bne	@nxt
+	inc	PAdj
+@nxt	brl	@next
+@end	lda	DecRec+4
+	and	#$00FF
+	bne	@has
+	Short8
+	lda	#'0'
+	sta	DecRec+5
+	lda	#1
+	sta	DecRec+4
+	Long16
+	stz	PAdj
+@has
+@sgn	lda	PSign
+	and	#1
+	sta	DecRec			; sgn
+	lda	PExp
+	ldx	PSign
+	cpx	#2
+	bcc	@pos
+	eor	#$FFFF
+	inc	a
+@pos	clc
+	adc	PAdj
+	sta	DecRec+2		; exp
+	Sane2	FDEC2X,DecRec,FT
+	lda	PSticky			; digits were dropped: the number lies
+	beq	@rng			; between this and one more in the
+	Mov10	FT,PVal			; last place kept.  If both come to
+	lda	DecRec+4		; the same extended, that is it; if
+	and	#$00FF			; not (once in 10^8), which it rounds
+	tax				; to can't be told: refused
+	Short8
+@inc	lda	DecRec+4,x
+	cmp	#'9'
+	bne	@up
+	lda	#'0'
+	sta	DecRec+4,x
+	dex
+	bne	@inc
+	lda	#'1'			; (99..9: 100..0, a place higher)
+	sta	DecRec+5
+	Long16
+	inc	DecRec+2
+	bra	@cv
+@up	inc	a
+	sta	DecRec+4,x
+	Long16
+@cv	Sane2	FDEC2X,DecRec,FT
+	ldx	#8
+@same	lda	FT,x
+	cmp	PVal,x
+	bne	@no
+	dex
+	dex
+	bpl	@same
+@rng	lda	FT+8
+	and	#$7FFF
+	cmp	#$7FFF
+	beq	@no
+	ora	FT+6
+	ora	FT+4
+	ora	FT+2
+	ora	FT
+	bne	@yes
+	lda	DecRec+5		; zero: only if zero was written
+	and	#$00FF
+	cmp	#'0'
+	bne	@no
+	stz	FT+8			; (not -0)
+@yes	clc
+	rts
+@no	sec
+	rts
+
+* PasteInt: PBuf (valid, digits of Base) -> FT as a 64-bit integer.
+* C set if it doesn't fit: 64 bits, or decimal's signed range.
+PasteInt
+	stz	PSign
+	stz	PPos
+	stz	<dpA
+	stz	<dpA+2
+	stz	<dpA+4
+	stz	<dpA+6
+@next	ldy	PPos
+	cpy	PLen
+	bcs	@end
+	lda	PBuf,y
+	and	#$00FF
+	inc	PPos
+	cmp	#'-'
+	bne	@1
+	lda	#1
+	sta	PSign
+	bra	@next
+@1	jsr	CharDigit
+	bcs	@next
+	cmp	Base
+	bcs	@next
+	tax
+	lda	Base
+	jsr	I64MulAdd
+	bcc	@next
+	rts				; (C set)
+@end	lda	Base
+	cmp	#10
+	bne	@fits
+	lda	<dpA+6
+	bpl	@fits
+	ldx	PSign
+	beq	@no
+	cmp	#$8000
+	bne	@no
+	lda	<dpA+4
+	ora	<dpA+2
+	ora	<dpA
+	bne	@no
+@fits	lda	PSign
+	beq	@st
+	jsr	I64Neg
+@st	lda	<dpA
+	sta	FT
+	lda	<dpA+2
+	sta	FT+2
+	lda	<dpA+4
+	sta	FT+4
+	lda	<dpA+6
+	sta	FT+6
+	stz	FT+8
+	clc
+	rts
+@no	sec
+	rts
+
+* PasteValid: C clear if the scrap text (PBuf, PLen bytes) is one
+* number for this mode: returns, tabs and spaces around it, a sign, "$",
+* "," or " " between digits, and in Basic and Scientific a point and
+* an exponent of up to 4 digits.  Anything else is refused whole (so
+* "1+2" isn't 12).  A state machine: PNext[state][class].
+PasteValid
+	stz	PPos
+	stz	<dpTmp4			; state
+	stz	<dpTmp5			; exponent digits
+@next	ldy	PPos
+	cpy	PLen
+	bcs	@end
+	lda	PBuf,y
+	and	#$00FF
+	inc	PPos
+	jsr	PClass			; -> A = class 0..8
+	sta	<dpTmp3
+	lda	<dpTmp4			; next = PNext[state * 9 + class]
+	asl	a
+	asl	a
+	asl	a
+	adc	<dpTmp4
+	adc	<dpTmp3
+	tax
+	lda	PNext,x
+	and	#$00FF
+	cmp	#$FF
+	beq	@bad
+	sta	<dpTmp4
+	cmp	#8			; an exponent digit
+	bne	@next
+	lda	<dpTmp3
+	bne	@next
+	inc	<dpTmp5
+	lda	<dpTmp5
+	cmp	#5
+	bcc	@next
+@bad	sec
+	rts
+@end	ldx	<dpTmp4
+	lda	PFinal,x
+	lsr	a			; C = valid
+	bcc	@bad2
+	clc
+	rts
+@bad2	sec
+	rts
+
+* PClass: A = character -> A = 0 digit (of this mode's base), 1 return
+* or tab, 2 space, 3 sign, 4 "$", 5 ",", 6 ".", 7 "e", 8 anything else.
+PClass	sta	<dpTmp2
+	ldx	Mode
+	cpx	#mProg
+	bne	@f
+	jsr	CharDigit
+	bcs	@nd
+	cmp	Base
+	bcs	@other
+	bra	@dig
+@f	cmp	#'0'
+	bcc	@nd
+	cmp	#'9'+1
+	bcs	@nd
+@dig	lda	#0
+	rts
+@nd	lda	<dpTmp2
+	ldx	#1
+	cmp	#$0D
+	beq	@x
+	cmp	#$0A
+	beq	@x
+	cmp	#$09
+	beq	@x
+	inx
+	cmp	#' '
+	beq	@x
+	inx
+	cmp	#'+'
+	beq	@x
+	cmp	#'-'
+	beq	@x
+	inx
+	cmp	#'$'
+	beq	@x
+	inx
+	cmp	#','
+	beq	@x
+	ldy	Mode			; (Programmer: no point, and "e" is
+	cpy	#mProg			; a digit or nothing)
+	beq	@other
+	inx
+	cmp	#'.'
+	beq	@x
+	inx
+	cmp	#'e'
+	beq	@x
+	cmp	#'E'
+	beq	@x
+@other	ldx	#8
+@x	txa
+	rts
+
+*	states: 0 start, 1 after a sign or "$", 2 integer digits, 3 after
+*	",", 4 a point with no digit before it, 5 after the point, 6 after
+*	"e", 7 after its sign, 8 exponent digits, 9 a space after digits,
+*	10 trailing space.  $FF: not a number.
+*	classes: digit, return/tab, space, sign, $, comma, point, e, other
+PNext	dc.b	2,0,0,1,1,$FF,4,$FF,$FF	; 0
+	dc.b	2,$FF,$FF,$FF,1,$FF,4,$FF,$FF	; 1
+	dc.b	2,10,9,$FF,$FF,3,5,6,$FF	; 2
+	dc.b	2,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF	; 3
+	dc.b	5,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF	; 4
+	dc.b	5,10,10,$FF,$FF,$FF,$FF,6,$FF	; 5
+	dc.b	8,$FF,$FF,7,$FF,$FF,$FF,$FF,$FF	; 6
+	dc.b	8,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF	; 7
+	dc.b	8,10,10,$FF,$FF,$FF,$FF,$FF,$FF	; 8
+	dc.b	2,10,10,$FF,$FF,$FF,$FF,$FF,$FF	; 9
+	dc.b	$FF,10,10,$FF,$FF,$FF,$FF,$FF,$FF	; 10
+PFinal	dc.b	0,0,1,0,0,1,0,0,1,1,1	; states that end a number
+
+CharDigit				; A = ASCII -> C clear, A = 0..15
+	cmp	#'0'
+	bcc	@no
+	cmp	#'9'+1
+	bcs	@alpha
+	sbc	#'0'-1
+	clc
+	rts
+@alpha	and	#$DF			; upper case
+	cmp	#'A'
+	bcc	@no
+	cmp	#'F'+1
+	bcs	@no
+	sbc	#'A'-11
+	clc
+	rts
+@no	sec
+	rts
+
+* ------------------------------------------------------------------
+* Paper tape: a ring of TapeLines lines of TapeLen bytes.
+* ------------------------------------------------------------------
+TapeLines	EQU	24
+TapeLen		EQU	32
+
+TapeAdd					; A = C string; too long, its end
+	sta	<dpStr			; after "..." (the "=" stays)
+	ldy	#0
+@len	lda	(dpStr),y
+	and	#$00FF
+	beq	@ln
+	iny
+	bra	@len
+@ln	cpy	#TapeLen
+	bcc	@fits
+	tya
+	sec
+	sbc	#TapeLen-4
+	clc
+	adc	<dpStr
+	tax
+	lda	#Dots
+	bra	TapeAdd2
+@fits	lda	<dpStr
+	ldx	#NulStr
+TapeAdd2				; A = prefix, X = C string
+	stx	<dpPtr2
+	sta	<dpStr
+	lda	TapeHead		; slot address
+	asl	a
+	asl	a
+	asl	a
+	asl	a
+	asl	a
+	clc
+	adc	#TapeBuf
+	sta	<dpPtr
+	ldx	#0
+	ldy	#0
+@p	lda	(dpStr),y		; prefix
+	and	#$00FF
+	beq	@s
+	jsr	@put
+	iny
+	bra	@p
+@s	ldy	#0
+@sl	lda	(dpPtr2),y
+	and	#$00FF
+	beq	@end
+	jsr	@put
+	iny
+	bra	@sl
+@end	txy
+	lda	#0
+	Short8
+	sta	(dpPtr),y
+	Long16
+	lda	TapeHead
+	inc	a
+	cmp	#TapeLines
+	bcc	@h
+	lda	#0
+@h	sta	TapeHead
+	lda	TapeCount
+	cmp	#TapeLines
+	bcs	@full
+	inc	TapeCount
+@full	inc	TapeSerial		; (DrawTape: something new; never
+	lda	TapeSerial		; $FFFF, "not drawn")
+	inc	a
+	bne	@sr
+	stz	TapeSerial
+@sr	rts
+@put	cpx	#TapeLen-1
+	bcs	@pd
+	phy
+	txy
+	Short8
+	sta	(dpPtr),y
+	Long16
+	ply
+	inx
+@pd	rts
+
+* ------------------------------------------------------------------
+* Data
+* ------------------------------------------------------------------
+FmtMax		EQU	62
+FmtSrc		dc.w	0
+FmtDst		dc.w	0
+FmtN		dc.w	16
+FmtSep		dc.w	0
+FmtLen		dc.w	0
+FmtLimit	dc.w	0
+FmtBuf		ds.b	FmtMax+2
+EvKind		dc.w	0		; what became of the last event (ev*), and
+EvAct		dc.w	0		; the action taken or the bit clicked
+EvDone		dc.w	0		; key/click events handled (harness sync:
+					; it reads the word before the tag)
+	dc.b	'CaLcDiSp'		; (tag: lets the test harness find these)
+DispStr		ds.b	FmtMax+2
+DigStk		ds.w	24
+HexDigs		dc.b	'0123456789ABCDEF'
+NaNStr		dc.b	'Not a number',0,0
+NulStr		dc.b	0
+Dots		dc.b	'...',0
+TapeHead	dc.w	0
+TapeCount	dc.w	0
+TapeSerial	dc.w	0		; one more per line added
+TapeBuf		ds.b	TapeLines*TapeLen

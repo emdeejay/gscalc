@@ -1,0 +1,472 @@
+*	math.aii -- the arithmetic behind the keys, on SANE extended
+*	(Basic/Scientific) or 64-bit integers (Programmer).
+*
+*	Compute2:  OpA = OpA <op> OpB	(A = binary operator)
+*	Compute1:  XReg = f(XReg)	(A = unary function)
+
+* ==================================================================
+* Binary
+* ==================================================================
+Compute2
+	sta	<dpOp2
+	lda	Mode
+	cmp	#mProg
+	bne	@float
+	lda	<dpOp2
+	jmp	IntBinary
+@float	lda	<dpOp2
+	sec
+	sbc	#kFirstBin
+	cmp	#kLogY-kFirstBin+1
+	bcs	@out			; integer-only operators
+	asl	a
+	tax
+	jmp	(FBinTab,x)
+@out	rts
+
+FBinTab	dc.w	FAdd,FSub,FMul,FDiv,PowAB,YPowAB,RootAB,LogYAB
+
+FAdd	Sane2	FADDX,OpB,OpA
+	rts
+FSub	Sane2	FSUBX,OpB,OpA
+	rts
+FMul	Sane2	FMULX,OpB,OpA
+	rts
+FDiv	Sane2	FDIVX,OpB,OpA
+	rts
+
+YPowAB	Mov10	OpA,FT			; b^a
+	Mov10	OpB,OpA
+	Mov10	FT,OpB
+* OpA = OpA ^ OpB; an integral exponent uses exact repeated products
+* (and allows a negative base).
+PowAB	ldx	#OpB
+	jsr	SmallInt		; -> C clear, A = integer
+	bcs	@gen
+	pha				; XPwrI takes the exponent BY VALUE
+	PushPtr	OpA			; (Numerics Manual 2nd ed., ch. 16)
+	FXPWRI
+	rts
+@gen	Sane2	FXPWRY,OpB,OpA
+	rts
+
+* OpA = OpB-th root of OpA (odd roots of negatives allowed)
+RootAB	ldx	#OpB			; the 0th root: undefined (1/0 is
+	jsr	IsZero			; infinity, and SANE gives x^inf)
+	beq	@nan
+	Mov10	C1,FT
+	Sane2	FDIVX,OpB,FT		; FT = 1/b
+	lda	OpA+8
+	bpl	@pos
+	jsr	OddInt			; (any size: 32769 too)
+	bcs	@nan
+	lda	OpA+8
+	and	#$7FFF
+	sta	OpA+8
+	Sane2	FXPWRY,FT,OpA
+	lda	OpA+8
+	ora	#$8000
+	sta	OpA+8
+	rts
+@pos	Sane2	FXPWRY,FT,OpA
+	rts
+@nan	ldy	#OpA
+	jmp	MakeNaN
+
+LogYAB	ldx	#OpB			; base 0: undefined (ln 0 is -inf,
+	jsr	IsZero			; and ln a / -inf a plausible 0)
+	bne	@go
+	ldy	#OpA
+	jmp	MakeNaN
+@go	Sane1	FLNX,OpA		; ln a / ln b
+	Sane1	FLNX,OpB
+	Sane2	FDIVX,OpB,OpA
+	rts
+
+* IsZero: Z set if the extended at X is zero (either sign).
+IsZero	lda	|8,x
+	and	#$7FFF
+	ora	|6,x
+	ora	|4,x
+	ora	|2,x
+	ora	|0,x
+	rts
+
+* OddInt: C clear if OpB is an odd integer, of any size.
+OddInt	Mov10	OpB,FT2
+	Sane1	FRINTX,FT2		; an integer: equal to its rint
+	PushPtr	OpB
+	PushPtr	FT2
+	FCMPX
+	bne	@no
+	Sane2	FREMX,C2,FT2		; odd: its remainder by 2 is +-1
+	lda	FT2+8
+	and	#$7FFF
+	beq	@no
+	clc
+	rts
+@no	sec
+	rts
+
+* Is the extended at X an integer with |v| < 32768?  C clear, A = it.
+SmallInt
+	stx	<dpTmp2
+	lda	|8,x
+	and	#$7FFF
+	cmp	#$3FFF+15
+	bcs	@no
+	ldy	#FT2			; FT2 = rint(v); equal to v?
+	jsr	Copy10
+	Sane1	FRINTX,FT2
+	pea	DAOpen>>16
+	lda	<dpTmp2
+	pha
+	PushPtr	FT2
+	FCMPX
+	bne	@no
+	pea	DAOpen>>16		; integer value
+	lda	<dpTmp2
+	pha
+	PushPtr	IntTmp
+	FX2I
+	lda	IntTmp
+	clc
+	rts
+@no	sec
+	rts
+
+MakeNaN					; Y = slot
+	lda	#0
+	sta	|0,y
+	sta	|2,y
+	sta	|4,y
+	lda	#$C000
+	sta	|6,y
+	lda	#$7FFF
+	sta	|8,y
+	rts
+
+* ==================================================================
+* Unary
+* ==================================================================
+Compute1
+	cmp	#kShl1
+	bcc	@float
+	ldx	Mode
+	cpx	#mProg
+	bne	@out
+	jmp	IntUnary
+@float	ldx	Mode
+	cpx	#mProg
+	beq	@out
+	sec
+	sbc	#kFirstUn
+	asl	a
+	tax
+	jmp	(FUnTab,x)
+@out	rts
+
+FUnTab	dc.w	USq,UCube,UExp,UTenX,UInv,USqrt,UCbrt,ULn,ULog,UFact
+	dc.w	USin,UCos,UTan,USinh,UCosh,UTanh,UASin,UACos,UATan
+	dc.w	UASinh,UACosh,UATanh,UTwoX,ULog2
+
+USq	Sane2	FMULX,XReg,XReg
+	rts
+UCube	Mov10	XReg,FT
+	Sane2	FMULX,FT,XReg
+	Sane2	FMULX,FT,XReg
+	rts
+UExp	Sane1	FEXPX,XReg
+	rts
+UTwoX	Sane1	FEXP2X,XReg
+	rts
+UTenX	Mov10	XReg,OpB
+	Mov10	C10,OpA
+	jsr	PowAB
+	Mov10	OpA,XReg
+	rts
+UInv	Mov10	XReg,FT
+	Mov10	C1,XReg
+	Sane2	FDIVX,FT,XReg
+	rts
+USqrt	Sane1	FSQRTX,XReg
+	rts
+UCbrt	Mov10	XReg,OpA
+	Mov10	C3,OpB
+	jsr	RootAB
+	Mov10	OpA,XReg
+	rts
+ULn	Sane1	FLNX,XReg
+	rts
+ULog	Sane1	FLNX,XReg
+	Sane2	FDIVX,KLn10,XReg
+	rts
+ULog2	Sane1	FLOG2X,XReg
+	rts
+
+UFact	lda	XReg+8			; integers 0..1754 only
+	bmi	@nan
+	ldx	#XReg
+	jsr	SmallInt
+	bcs	@nan
+	cmp	#1755
+	bcs	@inf
+	sta	<dpCnt
+	Mov10	C1,XReg
+	lda	#2
+	sta	IntTmp
+@loop	lda	IntTmp
+	cmp	<dpCnt
+	beq	@mul
+	bcs	@done
+@mul	Sane2	FI2X,IntTmp,FT
+	Sane2	FMULX,FT,XReg
+	inc	IntTmp
+	bra	@loop
+@done	rts
+@nan	ldy	#XReg
+	jmp	MakeNaN
+@inf	lda	#0			; too big: +infinity -> error
+	sta	XReg
+	sta	XReg+2
+	sta	XReg+4
+	sta	XReg+6
+	lda	#$7FFF
+	sta	XReg+8
+	rts
+
+* ---- trigonometry ------------------------------------------------
+* In degrees, reduce to [-180,180] and catch the exact multiples of
+* 90 so that sin 180 is 0, not 1e-19.  -> A = 0 (0), 1 (90), 2 (180),
+* 3 (-90) or 4 (other; XReg now in radians).
+TrigArg
+	lda	RadMode
+	bne	@other
+	Sane2	FREMX,C360,XReg
+	ldx	#C0
+	jsr	EqX
+	beq	@r0
+	ldx	#C90
+	jsr	EqX
+	beq	@r1
+	ldx	#CM90
+	jsr	EqX
+	beq	@r3
+	ldx	#C180
+	jsr	EqX
+	beq	@r2
+	ldx	#CM180
+	jsr	EqX
+	beq	@r2
+	Sane2	FMULX,KDeg,XReg
+@other	lda	#4
+	rts
+@r0	lda	#0
+	rts
+@r1	lda	#1
+	rts
+@r2	lda	#2
+	rts
+@r3	lda	#3
+	rts
+
+EqX					; Z set if XReg == extended at X
+	pea	DAOpen>>16
+	phx
+	PushPtr	XReg
+	FCMPX				; (flags survive the rts)
+	rts
+
+SetXConst				; X = constant -> XReg
+	ldy	#XReg
+	jmp	Copy10
+
+USin	jsr	TrigArg
+	asl	a
+	tax
+	jmp	(SinTab,x)
+SinTab	dc.w	@z,@one,@z,@mone,@gen
+@z	ldx	#C0
+	jmp	SetXConst
+@one	ldx	#C1
+	jmp	SetXConst
+@mone	ldx	#CM1
+	jmp	SetXConst
+@gen	Sane1	FSINX,XReg
+	rts
+
+UCos	jsr	TrigArg
+	asl	a
+	tax
+	jmp	(CosTab,x)
+CosTab	dc.w	@one,@z,@mone,@z,@gen
+@z	ldx	#C0
+	jmp	SetXConst
+@one	ldx	#C1
+	jmp	SetXConst
+@mone	ldx	#CM1
+	jmp	SetXConst
+@gen	Sane1	FCOSX,XReg
+	rts
+
+UTan	jsr	TrigArg
+	asl	a
+	tax
+	jmp	(TanTab,x)
+TanTab	dc.w	@z,@nan,@z,@nan,@gen
+@z	ldx	#C0
+	jmp	SetXConst
+@nan	ldy	#XReg
+	jmp	MakeNaN
+@gen	Sane1	FTANX,XReg
+	rts
+
+ToDeg	lda	RadMode			; radians result -> degrees
+	bne	@out
+	Sane2	FDIVX,KDeg,XReg
+@out	rts
+
+UATan	Sane1	FATANX,XReg
+	jmp	ToDeg
+
+UASin	Mov10	XReg,FT			; atan(x / sqrt(1 - x^2))
+	Sane2	FMULX,XReg,FT
+	Mov10	C1,FT2
+	Sane2	FSUBX,FT,FT2
+	Sane1	FSQRTX,FT2
+	Sane2	FDIVX,FT2,XReg
+	Sane1	FATANX,XReg
+	jmp	ToDeg
+
+UACos	Mov10	C1,FT			; 2 atan(sqrt((1-x)/(1+x)))
+	Sane2	FSUBX,XReg,FT
+	Mov10	C1,FT2
+	Sane2	FADDX,XReg,FT2
+	Sane2	FDIVX,FT2,FT
+	Sane1	FSQRTX,FT
+	Sane1	FATANX,FT
+	Sane2	FMULX,C2,FT
+	Mov10	FT,XReg
+	jmp	ToDeg
+
+* ---- hyperbolic ----------------------------------------------------
+USinh	lda	XReg+8			; odd: sinh(|x|), signed.  On |x|,
+	pha				; u = expm1(|x|) >= 0, so u + 1 can't
+	and	#$7FFF			; round to 0 (it does for x = -100)
+	sta	XReg+8
+	cmp	#$3FFF+5		; |x| >= 32: e^x / 2 (e^-x is lost)
+	bcc	@small
+	jsr	HalfExp
+	brl	@sign
+@small	Mov10	XReg,FT			; u = expm1(x); (u + u/(u+1)) / 2
+	Sane1	FEXP1X,FT
+	Mov10	FT,FT2
+	Sane2	FADDX,C1,FT2
+	Mov10	FT,XReg
+	Sane2	FDIVX,FT2,XReg
+	Sane2	FADDX,FT,XReg
+	Sane2	FDIVX,C2,XReg
+@sign	pla
+	and	#$8000
+	tsb	XReg+8
+	rts
+
+* HalfExp: X = e^X / 2 as t x t/2, t = e^(X/2): it overflows only if
+* the answer does (11357 sinh is 9.58e4931).
+HalfExp	Sane2	FDIVX,C2,XReg
+	Sane1	FEXPX,XReg
+	Mov10	XReg,FT
+	Sane2	FDIVX,C2,FT
+	Sane2	FMULX,FT,XReg
+	rts
+
+UCosh	lda	XReg+8			; even: cosh(|x|)
+	and	#$7FFF
+	sta	XReg+8
+	cmp	#$3FFF+5		; |x| >= 32: e^x / 2
+	bcc	@small
+	jmp	HalfExp
+@small	Sane1	FEXPX,XReg		; (t + 1/t) / 2
+	Mov10	C1,FT
+	Sane2	FDIVX,XReg,FT
+	Sane2	FADDX,FT,XReg
+	Sane2	FDIVX,C2,XReg
+	rts
+
+UTanh	lda	XReg+8			; |x| >= 32: +-1
+	and	#$7FFF
+	cmp	#$3FFF+5
+	bcc	@calc
+	lda	XReg+8
+	bmi	@neg
+	ldx	#C1
+	jmp	SetXConst
+@neg	ldx	#CM1
+	jmp	SetXConst
+@calc	Sane2	FMULX,C2,XReg		; u = expm1(2x); u / (u + 2)
+	Sane1	FEXP1X,XReg
+	Mov10	XReg,FT
+	Sane2	FADDX,C2,FT
+	Sane2	FDIVX,FT,XReg
+	rts
+
+UASinh	lda	XReg+8			; sign * ln1p(a + a^2/(1+sqrt(1+a^2)))
+	and	#$8000
+	sta	<dpSign
+	lda	XReg+8
+	and	#$7FFF
+	sta	XReg+8
+	cmp	#$3FFF+32		; a >= 2^32: ln 2a (a^2 could overflow,
+	bcc	@small			; and 1/a^2 is lost anyway)
+	Sane1	FLNX,XReg
+	Sane2	FADDX,KLn2,XReg
+	brl	@sign
+@small	Mov10	XReg,FT
+	Sane2	FMULX,XReg,FT		; a^2
+	Mov10	FT,FT2
+	Sane2	FADDX,C1,FT2
+	Sane1	FSQRTX,FT2
+	Sane2	FADDX,C1,FT2		; 1 + sqrt(1 + a^2)
+	Sane2	FDIVX,FT2,FT
+	Sane2	FADDX,FT,XReg
+	Sane1	FLN1X,XReg
+@sign	lda	XReg+8
+	ora	<dpSign
+	sta	XReg+8
+	rts
+
+UACosh	lda	XReg+8			; x >= 2^32: ln 2x (x^2 could
+	cmp	#$3FFF+32		; overflow).  (Negatives: NaN either
+	bcc	@small			; way.)
+	Sane1	FLNX,XReg
+	Sane2	FADDX,KLn2,XReg
+	rts
+@small	Sane2	FSUBX,C1,XReg		; t = x - 1 (exact near 1, where
+	Mov10	XReg,FT			; x^2 - 1 would lose its digits):
+	Sane2	FADDX,C2,FT		; ln1p(t + sqrt(t (2 + t)))
+	Sane2	FMULX,XReg,FT
+	Sane1	FSQRTX,FT
+	Sane2	FADDX,FT,XReg
+	Sane1	FLN1X,XReg
+	rts
+
+UATanh	lda	XReg+8			; odd: on |x|, 1 - |x| is exact
+	pha				; near 1 (1 - x near -1 isn't)
+	and	#$7FFF
+	sta	XReg+8
+	Mov10	C1,FT			; ln1p(2x / (1 - x)) / 2
+	Sane2	FSUBX,XReg,FT
+	Sane2	FMULX,C2,XReg
+	Sane2	FDIVX,FT,XReg
+	Sane1	FLN1X,XReg
+	Sane2	FDIVX,C2,XReg
+	pla
+	and	#$8000
+	tsb	XReg+8
+	rts
+
+IntTmp	dc.w	0
+C0	dc.b	0,0,0,0,0,0,0,0,0,0
+CM1	dc.b	$00,$00,$00,$00,$00,$00,$00,$80,$FF,$BF
+CM90	dc.b	$00,$00,$00,$00,$00,$00,$00,$B4,$05,$C0
+CM180	dc.b	$00,$00,$00,$00,$00,$00,$00,$B4,$06,$C0

@@ -1,0 +1,1639 @@
+*	canvas.aii -- the offscreen canvas, and our own key renderer.
+*
+*	Everything the window shows is drawn into the canvas, a 640-mode
+*	pixel image in fast RAM, 160 bytes a row like the screen.  What
+*	changed is then copied to the window, one PPToPort per rectangle,
+*	so the window never shows a half-drawn state and an update event is
+*	a single copy.
+*
+*	The canvas is kept in byte phase with the screen: local x is pixel
+*	column x+Phase, where Phase is the window's screen x mod 4.  The
+*	copy then needs no shifting, and the dithered 640-mode colours,
+*	which depend on a pixel's column, come out as drawn.
+*
+*	In 320 mode (a 320-mode application) Basic and Programmer are
+*	offered, with keypads of their own (layout.aii's BtnsBasic3 and
+*	BtnsProg3: wider keys, no RPN toggle; Programmer has no bit field
+*	or tape), and Scientific doesn't fit.  All
+*	layout stays in 640-mode pixels ("logical" x); the canvas, the
+*	atlas and the window are real 320-mode pixels, and logical x is
+*	halved where pixels are touched: LogCol and the span and label
+*	primitives, QX/QRectA for QuickDraw, PhysRect for the copy, PtLog
+*	for the mouse.  PixMode sets this up at each open.
+*
+*	Keys are drawn without QuickDraw: a rounded key is a few rows of
+*	masked byte runs (FillSpan/RRect), and its label is copied from an
+*	atlas (BlitLabel), into which QuickDraw renders each label the
+*	first time it is shown.  A label's atlas slot number is the word
+*	stored just before its string.
+
+* ------------------------------------------------------------------
+* PixMode: 640 or 320 mode, from the master SCB, for this open.
+* ------------------------------------------------------------------
+PixMode
+	pha
+	_GetMasterSCB
+	pla
+	and	#$80
+	beq	@320
+	stz	Is320
+	stz	MaskOff
+	lda	#3
+	sta	PhMask
+	sta	WhiteC
+	lda	#640
+	sta	ScrW
+	lda	#Corner
+	sta	CornerT
+	lda	#CornerIn
+	sta	CornerInT
+	lda	#BarPad*2
+	sta	BarPad2
+	lda	#BasicW			; the 640-mode keypads
+	sta	ModeW+2*mBasic
+	lda	#BtnsBasic
+	sta	ModeBtns+2*mBasic
+	lda	#ProgW
+	sta	ModeW+2*mProg
+	lda	#ProgH
+	sta	ModeH+2*mProg
+	lda	#BtnsProg
+	sta	ModeBtns+2*mProg
+	lda	#TapeW
+	bra	@all
+@320	lda	#$8000
+	sta	Is320
+	lda	#1
+	sta	PhMask
+	lda	#8
+	sta	MaskOff
+	lda	#15
+	sta	WhiteC
+	lda	#320
+	sta	ScrW
+	lda	#Corner3
+	sta	CornerT
+	lda	#CornerIn3
+	sta	CornerInT
+	lda	#BarPad3*2		; (Shaston is twice as wide: the bar
+	sta	BarPad2			; only fits with less padding)
+	lda	#Basic3W		; 320 mode's keypads (layout.aii):
+	sta	ModeW+2*mBasic		; wider keys, no RPN toggle; and
+	lda	#BtnsBasic3		; Programmer has no bit field or tape
+	sta	ModeBtns+2*mBasic
+	lda	#Prog3W
+	sta	ModeW+2*mProg
+	lda	#Prog3H
+	sta	ModeH+2*mProg
+	lda	#BtnsProg3
+	sta	ModeBtns+2*mProg
+	lda	#TapeW3
+@all	sta	TapeWv
+	lda	ScrW
+	sta	AtlLoc+14
+	sta	AtlRect+6
+	sec				; (inside the canvas at any phase)
+	sbc	#4
+	sta	BigRect+6
+	rts
+
+* ------------------------------------------------------------------
+* CanvasOpen: allocate the canvas and atlas and open their ports.
+* C set = out of memory.
+* ------------------------------------------------------------------
+PortRoom	EQU	4096			; bytes free for two ports' regions
+
+CanvasOpen
+	lda	CanHnd
+	ora	CanHnd+2
+	beq	@new
+	clc
+	rts
+@new	pha
+	pha
+	pea	0
+	pea	CanBytes+AtlBytes+DynBytes
+	lda	MyID
+	pha
+	pea	$C018			; locked, fixed, one bank, not special memory
+	pea	0
+	pea	0
+	_NewHandle
+	pla
+	sta	<dpPtr
+	pla
+	sta	<dpPtr+2
+	bcc	@ok
+	sec
+	rts
+@ok	lda	<dpPtr
+	sta	CanHnd
+	lda	<dpPtr+2
+	sta	CanHnd+2
+	lda	[dpPtr]
+	sta	<dpCan
+	sta	CanLoc+2
+	clc
+	adc	#CanBytes
+	sta	<dpAtl
+	sta	AtlLoc+2
+	clc
+	adc	#AtlBytes
+	sta	DynLoc+2
+	ldy	#2
+	lda	[dpPtr],y
+	sta	<dpCan+2
+	sta	CanLoc+4
+	sta	<dpAtl+2
+	sta	AtlLoc+4
+	sta	DynLoc+4
+	sta	CanPtr+2
+	lda	<dpCan
+	sta	CanPtr
+	ldx	#4			; a canvas each for Scientific and
+@more	phx				; Programmer, so a mode switch finds
+	pha				; its keys already drawn
+	pha
+	pea	0
+	pea	CanBytes
+	lda	MyID
+	pha
+	pea	$C018
+	pea	0
+	pea	0
+	_NewHandle
+	pla
+	sta	<dpPtr
+	pla
+	sta	<dpPtr+2
+	plx
+	bcc	@got
+	jsr	CanvasClose
+	sec
+	rts
+@got	lda	<dpPtr
+	sta	CanHnd,x
+	lda	<dpPtr+2
+	sta	CanHnd+2,x
+	lda	[dpPtr]
+	sta	CanPtr,x
+	ldy	#2
+	lda	[dpPtr],y
+	sta	CanPtr+2,x
+	inx
+	inx
+	inx
+	inx
+	cpx	#12
+	bcc	@more
+	stz	CanValM
+	stz	CanValM+2
+	stz	CanValM+4
+	stz	CanMode			; canvas 0 is current
+	stz	KeyBase
+	pha
+	_GetMasterSCB
+	pla
+	sta	CanLoc
+	sta	AtlLoc
+	sta	DynLoc
+	stz	CanLoc+10		; bounds: local x = column, until
+	lda	ScrW			; CheckPhase sets the window's phase
+	sta	CanLoc+14
+	lda	#$FFFF			; CheckPhase sets the canvas bounds
+	sta	Phase
+	stz	CanValid
+	stz	DirtyN
+	stz	PressedBtn
+	pha				; QuickDraw's OpenPort can't fail
+	pha				; safely (ROM 03 returns through the
+	_MaxBlock			; wrong address when its regions can't
+	pla				; be had): leave room for them first
+	plx
+	bne	@room
+	cmp	#PortRoom
+	bcs	@room
+	jsr	CanvasClose
+	sec
+	rts
+@room	pha				; keep the caller's port on the stack
+	pha
+	_GetPort
+	PushPtr	AtlPort
+	_OpenPort
+	bcc	@atl
+	brl	@noport
+@atl	lda	#1
+	tsb	PortsOpen
+	PushPtr	AtlPort
+	_SetPort
+	PushPtr	AtlLoc
+	_SetPortLoc
+	PushPtr	AtlRect
+	_ClipRect
+	pea	0
+	_SetSolidPenPat
+	PushPtr	AtlRect
+	_PaintRect			; no ink anywhere yet
+	lda	WhiteC
+	pha
+	_SetForeColor
+	pea	modeForeCopy
+	_SetTextMode
+	PushPtr	CanPort
+	_OpenPort
+	bcs	@noport
+	lda	#2
+	tsb	PortsOpen
+	PushPtr	CanPort
+	_SetPort
+	PushPtr	CanLoc
+	_SetPortLoc
+	pea	modeForeCopy
+	_SetTextMode
+	_SetPort			; (the caller's port)
+	ldx	#(NSlots-1)*2		; no label rendered yet
+	lda	#$FFFF
+@s	sta	SlotOff,x
+	dex
+	dex
+	bpl	@s
+	lda	#1			; byte 0 of each atlas line stays empty
+	sta	AtlCol
+	stz	AtlLine
+	jsr	MakeDynFont
+	lda	Is320			; 320 mode without Helvetica: our own
+	beq	@fin			; glyphs, halved
+	lda	UseDyn
+	bne	@fin
+	jsr	Gly320
+@fin	clc
+	rts
+@noport	_SetPort			; (the caller's, still on the stack)
+	jsr	CanvasClose
+	sec
+	rts
+
+* ------------------------------------------------------------------
+* MakeDynFont: if the Font Manager is running and Helvetica DynSize is
+* installed (a full System 6 install has it), render the display's
+* characters with it into the DynLoc strip and set UseDyn; otherwise
+* the display keeps our own glyphs.  Mac fonts have square-pixel
+* proportions, so each pixel is doubled across (DblTab) for 640 mode.
+* The characters are drawn 1:1 into the top of the canvas first (it is
+* redrawn in full before it is shown).
+* ------------------------------------------------------------------
+MakeDynFont
+	stz	UseDyn
+	pha
+	_FMStatus
+	pla				; (C set: not even loaded, and the
+	bcs	@no			; result word is whatever was pushed)
+	cmp	#0
+	bne	@fm
+@no	rts
+@fm	pha				; caller's port, kept on the stack
+	pha
+	_GetPort
+	PushPtr	CanPort
+	_SetPort
+	pha				; and the canvas port's font
+	pha
+	_GetFont
+	pla
+	sta	OldFont
+	pla
+	sta	OldFont+2
+	pea	DynSize*256		; fontID: size, style 0 : family
+	pea	famHelvetica
+	pea	0			; scaleWord
+	_InstallFont
+	bcc	*+5
+	brl	@done
+	pea	DynSize*256		; really that size, not scaled?
+	pea	famHelvetica
+	pea	0			; filter
+	pea	1			; search mode
+	PushPtr	FontStat
+	_FindFontStats
+	bcc	*+5
+	brl	@done
+	lda	FontStat+4
+	and	#fsNotFound+fsUnreal
+	beq	*+5
+	brl	@done
+	PushPtr	FInfo			; ascent, descent, widMax, leading
+	_GetFontInfo
+	lda	FInfo
+	clc
+	adc	FInfo+2
+	cmp	#DynMaxH+1
+	bcc	*+5
+	brl	@done
+	sta	DynH
+	lda	Is320
+	beq	@c640
+	jsr	Dyn320
+	brl	@have
+@c640	stz	RectA			; scratch: the canvas's top rows, black
+	stz	RectA+2
+	lda	DynH
+	sta	RectA+4
+	lda	#636
+	sta	RectA+6
+	PushPtr	RectA
+	_ClipRect
+	pea	0
+	_SetSolidPenPat
+	PushPtr	RectA
+	_PaintRect
+	lda	WhiteC
+	pha
+	_SetForeColor
+	ldx	#96*4-2			; no characters yet
+@zt	stz	DynTab,x
+	dex
+	dex
+	bpl	@zt
+	lda	#2			; pen x, unscaled; doubled, each glyph
+	sta	<dpX			; starts on a byte, after an empty one
+	ldy	#0
+@ch	lda	DynChars,y
+	and	#$00FF
+	beq	@wide
+	sta	<dpCh
+	phy
+	pha
+	pei	<dpCh
+	_CharWidth
+	pla
+	sta	<dpW
+	lda	<dpCh			; table entry (doubled)
+	sec
+	sbc	#$20
+	asl	a
+	asl	a
+	tax
+	lda	<dpX
+	asl	a
+	sta	DynTab,x
+	lda	<dpW
+	asl	a
+	sta	DynTab+2,x
+	pei	<dpX
+	lda	FInfo			; baseline = ascent
+	pha
+	_MoveTo
+	pei	<dpCh
+	_DrawChar
+	lda	<dpX
+	clc
+	adc	<dpW
+	clc
+	adc	#4			; gap: an empty byte (and more) between
+	and	#$FFFE			; glyphs, which start on even x
+	sta	<dpX
+	ply
+	iny
+	cmp	#DynRB*2-8
+	bcc	@ch
+@wide	lda	<dpX			; widen: byte -> word of doubled pixels
+	clc
+	adc	#3
+	lsr	a
+	lsr	a
+	sta	<dpNB
+	lda	<dpCan
+	sta	<dpSrc
+	lda	<dpCan+2
+	sta	<dpSrc+2
+	lda	DynLoc+2
+	sta	<dpRow
+	lda	DynLoc+4
+	sta	<dpRow+2
+	lda	DynH
+	sta	<dpRR
+@row	ldy	#0
+@byte	lda	[dpSrc],y
+	and	#$00FF
+	asl	a
+	tax
+	tya
+	asl	a
+	tay
+	lda	DblTab,x
+	sta	[dpRow],y
+	tya
+	lsr	a
+	tay
+	iny
+	cpy	<dpNB
+	bcc	@byte
+	lda	<dpSrc
+	clc
+	adc	#CanRB
+	sta	<dpSrc
+	lda	<dpRow
+	clc
+	adc	#DynRB
+	sta	<dpRow
+	dec	<dpRR
+	bne	@row
+@have	lda	DynH
+	sta	DynLoc+12		; bounds bottom
+	lda	#1
+	sta	UseDyn
+@done	lda	OldFont+2		; the canvas port's font back
+	pha
+	lda	OldFont
+	pha
+	_SetFont
+	_SetPort			; (the caller's)
+	rts
+
+* ------------------------------------------------------------------
+* Dyn320: MakeDynFont in 320 mode.  The pixels are already the right
+* shape, so the characters are drawn straight into the DynLoc strip
+* (2 pixels a byte), each on an even x after an empty byte; DynTab
+* keeps logical (doubled) values, as in 640 mode.  The port can only
+* reach 318 pixels, so when a character would pass that, the port is
+* moved along the strip (Dyn3Loc) to start at the character.  Current
+* port: the canvas, font and colour set.
+* ------------------------------------------------------------------
+Dyn320
+	lda	WhiteC
+	pha
+	_SetForeColor
+	lda	DynLoc+2		; clear the strip
+	sta	<dpRow
+	lda	DynLoc+4
+	sta	<dpRow+2
+	lda	DynH
+	sta	<dpRR
+@clr	ldy	#DynRB-2
+	lda	#0
+@cb	sta	[dpRow],y
+	dey
+	dey
+	bpl	@cb
+	lda	<dpRow
+	clc
+	adc	#DynRB
+	sta	<dpRow
+	dec	<dpRR
+	bne	@clr
+	lda	CanLoc			; SCB
+	sta	Dyn3Loc
+	lda	DynLoc+4
+	sta	Dyn3Loc+4
+	lda	DynH
+	sta	Dyn3Loc+12
+	sta	RectA+4
+	stz	RectA
+	stz	RectA+2
+	lda	#318
+	sta	RectA+6
+	ldx	#96*4-2			; no characters yet
+@zt	stz	DynTab,x
+	dex
+	dex
+	bpl	@zt
+	lda	#2			; pen x along the strip
+	sta	<dpX
+	stz	<dpTmp5			; the port's x 0 along the strip
+	jsr	@loc
+	ldy	#0
+@ch	lda	DynChars,y
+	and	#$00FF
+	bne	*+5
+	brl	@out
+	sta	<dpCh
+	phy
+	pha
+	pei	<dpCh
+	_CharWidth
+	pla
+	sta	<dpW
+	lda	<dpCh			; table entry (logical: doubled)
+	sec
+	sbc	#$20
+	asl	a
+	asl	a
+	tax
+	lda	<dpX
+	asl	a
+	sta	DynTab,x
+	lda	<dpW
+	asl	a
+	sta	DynTab+2,x
+	lda	<dpX			; past the port's reach?
+	sec
+	sbc	<dpTmp5
+	clc
+	adc	<dpW
+	cmp	#316
+	bcc	@in
+	lda	<dpX			; move the port to this character
+	sta	<dpTmp5
+	jsr	@loc
+@in	lda	<dpX
+	sec
+	sbc	<dpTmp5
+	pha
+	lda	FInfo			; baseline = ascent
+	pha
+	_MoveTo
+	pei	<dpCh
+	_DrawChar
+	lda	<dpX
+	clc
+	adc	<dpW
+	clc
+	adc	#4			; gap: two empty bytes (and more)
+	and	#$FFFE
+	sta	<dpX
+	ply
+	iny
+	cmp	#DynRB*2-8
+	bcs	*+5
+	brl	@ch
+@out	PushPtr	CanLoc			; the canvas back (CheckPhase may
+	_SetPortLoc			; not set it again)
+	rts
+@loc	lda	<dpTmp5			; the port starts dpTmp5 pixels along
+	lsr	a
+	clc
+	adc	DynLoc+2
+	sta	Dyn3Loc+2
+	PushPtr	Dyn3Loc
+	_SetPortLoc
+	PushPtr	RectA
+	_ClipRect
+	rts
+
+* ------------------------------------------------------------------
+* Gly320: our own display glyphs for 320 mode, when there is no
+* Helvetica.  The 640-mode strip is halved into the DynLoc memory (two
+* pixels become one: ink if either was), and DrawGlyph's QuickDraw path
+* copies from it (Gly3Loc) at half the logical x.
+* ------------------------------------------------------------------
+Gly320
+	lda	DynLoc+2
+	sta	<dpRow
+	lda	DynLoc+4
+	sta	<dpRow+2
+	ldy	#0
+@b	lda	GlyImg,y
+	and	#$00FF
+	tax
+	lda	#0
+	cpx	#$10			; left pair: the high nibble
+	bcc	@l
+	lda	#$F0
+@l	sta	<dpTmp
+	txa
+	and	#$0F
+	beq	@r
+	lda	#$0F
+@r	ora	<dpTmp
+	Short8
+	sta	[dpRow],y
+	Long16
+	iny
+	cpy	#GlyH*GlyRB
+	bcc	@b
+	lda	CanLoc			; SCB
+	sta	Gly3Loc
+	lda	DynLoc+2
+	sta	Gly3Loc+2
+	lda	DynLoc+4
+	sta	Gly3Loc+4
+	rts
+
+* CanvasClose: close the ports and free the memory.
+CanvasClose
+	lda	PortsOpen		; only ports this open opened: a closed
+	and	#2			; record still names its old regions,
+	beq	@c1			; which may be someone else's by now
+	PushPtr	CanPort
+	_ClosePort
+@c1	lda	PortsOpen
+	and	#1
+	beq	@c2
+	PushPtr	AtlPort
+	_ClosePort
+@c2	stz	PortsOpen
+	lda	CanHnd
+	ora	CanHnd+2
+	beq	@out
+	ldx	#8
+@h	lda	CanHnd,x
+	ora	CanHnd+2,x
+	beq	@n
+	phx
+	lda	CanHnd+2,x
+	pha
+	lda	CanHnd,x
+	pha
+	_DisposeHandle
+	plx
+	stz	CanHnd,x
+	stz	CanHnd+2,x
+@n	dex
+	dex
+	dex
+	dex
+	bpl	@h
+	stz	CanValid
+@out	rts
+
+* ------------------------------------------------------------------
+* SelectCanvas: make the current mode's canvas the one drawn into and
+* shown.  Each mode keeps its own canvas and what it last drew there
+* (CanValid, CanW, TapeSig, its keys' entries in KeyLbl/KeyInv), so a
+* mode switch only redraws what differs.  The port follows in
+* CheckPhase.
+* ------------------------------------------------------------------
+SelectCanvas
+	lda	Mode
+	cmp	CanMode
+	bne	@new
+	rts
+@new	lda	CanMode			; put the old mode's state away
+	asl	a
+	tax
+	lda	CanValid
+	sta	CanValM,x
+	lda	CanW
+	sta	CanWM,x
+	lda	TapeSig
+	sta	TapeSigM,x
+	lda	Mode
+	sta	CanMode
+	asl	a
+	tax
+	lda	CanValM,x
+	sta	CanValid
+	lda	CanWM,x
+	sta	CanW
+	lda	TapeSigM,x
+	sta	TapeSig
+	txa
+	asl	a
+	tax
+	lda	CanPtr,x
+	sta	<dpCan
+	sta	CanLoc+2
+	lda	CanPtr+2,x
+	sta	<dpCan+2
+	sta	CanLoc+4
+	lda	CanMode			; KeyBase = mode * MaxBtns*2
+	beq	@kb
+	lda	#MaxBtns*2
+	ldx	CanMode
+	dex
+	beq	@kb
+	asl	a
+@kb	sta	KeyBase
+	lda	#1
+	sta	LocStale
+	stz	DispOK			; (it shows this mode's last number)
+	rts
+
+* ------------------------------------------------------------------
+* CheckPhase: follow the window's screen x mod 4.  A change means the
+* canvas must be redrawn (CanValid = 0).  Current port: the canvas.
+* ------------------------------------------------------------------
+CheckPhase
+	lda	WinPtr
+	sta	<dpPtr
+	lda	WinPtr+2
+	sta	<dpPtr+2
+	ldy	#10			; port boundsRect.left = -(screen x of local 0)
+	lda	#0
+	sec
+	sbc	[dpPtr],y
+	and	PhMask
+	cmp	Phase
+	bne	@new
+	lda	LocStale		; (another mode's canvas)
+	beq	@ok
+	stz	LocStale
+	PushPtr	CanLoc
+	_SetPortLoc
+@ok	rts
+@new	stz	LocStale
+	sta	Phase
+	eor	#$FFFF
+	inc	a
+	sta	CanLoc+10		; bounds: local 0 = column Phase
+	clc
+	adc	ScrW
+	sta	CanLoc+14
+	PushPtr	CanLoc
+	_SetPortLoc
+	stz	CanValid		; every canvas is out of phase
+	stz	CanValM
+	stz	CanValM+2
+	stz	CanValM+4
+	rts
+
+* ToCanvas: save the current port, draw into the canvas.
+ToCanvas
+	pha
+	pha
+	_GetPort
+	pla
+	sta	CanSaved
+	pla
+	sta	CanSaved+2
+	PushPtr	CanPort
+	_SetPort
+	rts
+
+* FromCanvas: copy what changed to the window, restore the saved port.
+FromCanvas
+	lda	WinPtr+2
+	pha
+	lda	WinPtr
+	pha
+	_SetPort
+	jsr	FlushDirty
+	lda	CanSaved+2
+	pha
+	lda	CanSaved
+	pha
+	_SetPort
+	rts
+
+* ------------------------------------------------------------------
+* Dirty rectangles: AddDirty queues dpT/dpL/dpBt/dpR; past MaxDirty
+* the last entry grows to cover the rest.  FlushDirty copies them to
+* the current port (the window).
+* ------------------------------------------------------------------
+AddDirty
+	lda	DirtyN
+	cmp	#MaxDirty
+	bcs	@merge
+	inc	DirtyN
+	asl	a
+	asl	a
+	asl	a
+	tax
+	lda	<dpT
+	sta	DirtyR,x
+	lda	<dpL
+	sta	DirtyR+2,x
+	lda	<dpBt
+	sta	DirtyR+4,x
+	lda	<dpR
+	sta	DirtyR+6,x
+	rts
+@merge	ldx	#(MaxDirty-1)*8
+	lda	<dpT
+	cmp	DirtyR,x
+	bcs	@1
+	sta	DirtyR,x
+@1	lda	<dpL
+	cmp	DirtyR+2,x
+	bcs	@2
+	sta	DirtyR+2,x
+@2	lda	<dpBt
+	cmp	DirtyR+4,x
+	bcc	@3
+	sta	DirtyR+4,x
+@3	lda	<dpR
+	cmp	DirtyR+6,x
+	bcc	@4
+	sta	DirtyR+6,x
+@4	rts
+
+* DirtyAll: the whole window, replacing anything queued.
+DirtyAll
+	stz	DirtyN
+	stz	<dpT
+	stz	<dpL
+	lda	WinH
+	sta	<dpBt
+	lda	WinW
+	sta	<dpR
+	jmp	AddDirty
+
+FlushDirty
+	lda	DirtyN
+	bne	@go
+	rts
+@go	jsr	FastOK
+	lda	FastOn
+	beq	@1
+	_HideCursor
+@1	stz	<dpIdx
+@l	lda	<dpIdx
+	cmp	DirtyN
+	bcs	@done
+	asl	a
+	asl	a
+	asl	a
+	clc
+	adc	#DirtyR
+	tax
+	jsr	PhysRect		; X -> the same in canvas pixels
+	lda	FastOn			; unobscured: straight to the screen
+	beq	@qd
+	lda	|0,x
+	cmp	FastBB
+	bcc	@qd
+	lda	|2,x
+	cmp	FastBB+2
+	bcc	@qd
+	lda	FastBB+4
+	cmp	|4,x
+	bcc	@qd
+	lda	FastBB+6
+	cmp	|6,x
+	bcc	@qd
+	jsr	FastRect
+	bra	@next
+@qd	PushPtr	CanLoc
+	pea	PhysR>>16
+	phx
+	lda	|2,x			; to the same local position
+	pha
+	lda	|0,x
+	pha
+	pea	0			; modeCopy
+	_PPToPort
+@next	inc	<dpIdx
+	bra	@l
+@done	stz	DirtyN
+	lda	FastOn
+	beq	@out
+	_ShowCursor
+@out	rts
+
+* ------------------------------------------------------------------
+* FastOK: can rectangles go straight to the screen?  Yes (FastOn) when
+* the window draws to the 640-mode screen ($2000 in bank $01 or $E1,
+* 160 bytes a row) and its visible and clip regions are rectangles;
+* FastBB is then the area both allow (local coordinates).  Anything
+* else -- another window over ours, an update of a partly uncovered
+* window -- goes through QuickDraw (PPToPort).
+* ------------------------------------------------------------------
+FastOK
+	stz	FastOn
+	lda	WinPtr
+	sta	<dpPtr
+	lda	WinPtr+2
+	sta	<dpPtr+2
+	ldy	#6			; portInfo: width
+	lda	[dpPtr],y
+	cmp	#CanRB
+	beq	*+5
+	brl	@no
+	ldy	#2			; pixels
+	lda	[dpPtr],y
+	cmp	#$2000
+	beq	*+5
+	brl	@no
+	ldy	#4
+	lda	[dpPtr],y
+	and	#$FF
+	cmp	#$01
+	beq	@scr
+	cmp	#$E1
+	beq	*+5
+	brl	@no
+@scr	sta	<dpDst+2
+	ldy	#8			; boundsRect top, left = -(screen y, x)
+	lda	[dpPtr],y
+	sta	FastTop
+	iny
+	iny
+	lda	[dpPtr],y
+	sta	FastLeft
+	ldy	#28			; visRgn
+	jsr	@rgn
+	bcc	*+5
+	brl	@no
+	ldx	#6
+@cv	lda	FastR,x
+	sta	FastBB,x
+	dex
+	dex
+	bpl	@cv
+	ldy	#24			; clipRgn
+	jsr	@rgn
+	bcc	*+5
+	brl	@no
+	ldx	#0			; FastBB = the intersection
+@tl	lda	FastR,x			; top, left: the larger
+	jsr	@cmp
+	bmi	@tl1
+	lda	FastR,x
+	sta	FastBB,x
+@tl1	lda	FastBB,x		; negative -> 0
+	bpl	@tl2
+	stz	FastBB,x
+@tl2	inx
+	inx
+	cpx	#4
+	bcc	@tl
+@br	lda	FastR,x			; bottom, right: the smaller
+	jsr	@cmp
+	bpl	@br1
+	lda	FastR,x
+	sta	FastBB,x
+@br1	lda	FastBB,x
+	bpl	@br2
+	stz	FastBB,x
+@br2	inx
+	inx
+	cpx	#8
+	bcc	@br
+	inc	FastOn
+	Short8				; MVN's banks: canvas -> screen
+	lda	<dpDst+2
+	sta	FastMvn+1
+	lda	<dpCan+2
+	sta	FastMvn+2
+	Long16
+@no	rts
+* N set if A < FastBB,x (signed)
+@cmp	sec
+	sbc	FastBB,x
+	bvc	@c1
+	eor	#$8000
+@c1	ora	#0
+	rts
+* the region whose handle is at port offset Y: rectangular?  C clear
+* = yes, its bounding box in FastR
+@rgn	lda	[dpPtr],y
+	sta	<dpSrc
+	iny
+	iny
+	lda	[dpPtr],y
+	sta	<dpSrc+2
+	lda	[dpSrc]			; dereference
+	tax
+	ldy	#2
+	lda	[dpSrc],y
+	sta	<dpSrc+2
+	stx	<dpSrc
+	lda	[dpSrc]			; rgnSize: 10 = just the bbox
+	cmp	#10
+	bne	@nr
+	ldy	#2
+	ldx	#0
+@rb	lda	[dpSrc],y
+	sta	FastR,x
+	iny
+	iny
+	inx
+	inx
+	cpx	#8
+	bcc	@rb
+	clc
+	rts
+@nr	sec
+	rts
+
+* ------------------------------------------------------------------
+* FastRect: copy rectangle X (PhysR: canvas pixels) to the screen.  The
+* edge bytes are merged through masks (they hold pixels outside the
+* rectangle -- the window frame, at the content's left edge), the rest
+* of each row is one block move.
+* ------------------------------------------------------------------
+FastRect
+	lda	|0,x
+	sta	<dpRY
+	lda	|4,x
+	sta	<dpBt
+	lda	|2,x			; canvas columns
+	clc
+	adc	Phase
+	sta	<dpC1
+	lda	|6,x
+	clc
+	adc	Phase
+	sta	<dpC2
+	jsr	SpanPrep
+	lda	<dpSpanOK
+	bne	@go
+	rts
+@go	lda	<dpRY			; source: the canvas row
+	jsr	RowAddr
+	lda	<dpRow
+	sta	<dpSrc
+	lda	<dpRow+2
+	sta	<dpSrc+2
+	lda	#0			; screen byte = canvas byte + D,
+	sec				; D = (screen x of local 0 - Phase)/4
+	sbc	FastLeft
+	sec
+	sbc	Phase
+	cmp	#$8000
+	ror	a
+	bit	Is320			; (2 pixels a byte)
+	bmi	@d
+	cmp	#$8000
+	ror	a
+@d	sta	<dpM
+	lda	<dpRY			; screen row: y - boundsRect.top
+	sec
+	sbc	FastTop
+	asl	a
+	asl	a
+	asl	a
+	asl	a
+	asl	a
+	sta	<dpDst
+	asl	a
+	asl	a
+	clc
+	adc	<dpDst
+	clc
+	adc	#$2000
+	clc
+	adc	<dpM
+	sta	<dpDst
+	lda	<dpSB2			; middle bytes: SB1+1 .. SB2-1
+	sec
+	sbc	<dpSB1
+	sec
+	sbc	#2
+	sta	<dpNB			; their count - 1 (negative: none)
+@row	ldy	<dpSB1
+	Short8
+	lda	[dpSrc],y		; first byte, masked
+	eor	[dpDst],y
+	and	<dpLM
+	eor	[dpDst],y
+	sta	[dpDst],y
+	Long16
+	cpy	<dpSB2
+	beq	@next
+	lda	<dpNB
+	bmi	@last
+	tya
+	sec				; (+1)
+	adc	<dpSrc
+	tax
+	tya
+	sec
+	adc	<dpDst
+	tay
+	lda	<dpNB
+	phb
+	jsr	FastMvn
+	plb
+@last	ldy	<dpSB2			; (two bytes: no middle, Y still SB1)
+	Short8
+	lda	[dpSrc],y		; last byte, masked
+	eor	[dpDst],y
+	and	<dpRM
+	eor	[dpDst],y
+	sta	[dpDst],y
+	Long16
+@next	lda	<dpSrc
+	clc
+	adc	#CanRB
+	sta	<dpSrc
+	lda	<dpDst
+	clc
+	adc	#CanRB
+	sta	<dpDst
+	inc	<dpRY
+	lda	<dpRY
+	cmp	<dpBt
+	bcc	@row
+	rts
+
+FastMvn	mvn	0,0			; banks patched by FastOK
+	rts
+
+* ------------------------------------------------------------------
+* Pixel primitives (640 mode: 4 pixels a byte, leftmost in bits 7-6;
+* 320 mode: 2 pixels a byte, leftmost in bits 7-4)
+* ------------------------------------------------------------------
+LogCol					; A = logical x -> its canvas column
+	bit	Is320
+	bpl	@p
+	lsr	a
+@p	clc
+	adc	Phase
+	rts
+
+ColByte					; A = canvas column -> its byte
+	lsr	a
+	bit	Is320
+	bmi	@o
+	lsr	a
+@o	rts
+
+* QX: A = logical x -> QuickDraw x in the canvas or window (signed).
+* LW: A = a width QuickDraw measured -> logical.
+QX	bit	Is320
+	bpl	@o
+	cmp	#$8000
+	ror	a
+@o	rts
+LW	bit	Is320
+	bpl	@o
+	asl	a
+@o	rts
+
+* QRectA: QRect = RectA for QuickDraw (right edge rounded out).
+QRectA	lda	RectA
+	sta	QRect
+	lda	RectA+4
+	sta	QRect+4
+	lda	RectA+2
+	jsr	QX
+	sta	QRect+2
+	lda	RectA+6
+	bit	Is320
+	bpl	@r
+	inc	a
+@r	jsr	QX
+	sta	QRect+6
+	rts
+
+* PhysRect: X = a rect in logical x -> X = PhysR, in canvas pixels.
+PhysRect
+	lda	|0,x
+	sta	PhysR
+	lda	|4,x
+	sta	PhysR+4
+	lda	|2,x
+	jsr	QX
+	sta	PhysR+2
+	lda	|6,x
+	bit	Is320
+	bpl	@r
+	inc	a
+@r	jsr	QX
+	sta	PhysR+6
+	ldx	#PhysR
+	rts
+
+* PtLog: PtA (local, from the Window Manager) -> logical x.
+PtLog	lda	PtA+2
+	jsr	LW
+	sta	PtA+2
+	rts
+RowAddr					; A = local y -> dpRow = its canvas row
+	asl	a
+	asl	a
+	asl	a
+	asl	a
+	asl	a
+	sta	<dpM			; y*32
+	asl	a
+	asl	a			; y*128
+	clc
+	adc	<dpM
+	clc
+	adc	<dpCan
+	sta	<dpRow
+	lda	<dpCan+2
+	sta	<dpRow+2
+	rts
+
+* SpanPrep: prepare the run of columns [dpC1, dpC2) (canvas columns):
+* its first/last bytes and their masks.  SpanApply then fills it with
+* dpVal, or inverts it if dpXor, in row dpRow.  A rounded rectangle's
+* rows mostly share one span, so RRect prepares only when it changes.
+SpanPrep
+	stz	<dpSpanOK
+	lda	<dpC1
+	cmp	<dpC2
+	bcc	@go
+	rts
+@go	inc	<dpSpanOK
+	lda	<dpC2
+	dec	a
+	tax
+	and	PhMask
+	asl	a
+	adc	MaskOff			; (C clear: the asl of a small number)
+	tay
+	lda	RMask,y
+	sta	<dpRM
+	txa
+	jsr	ColByte
+	sta	<dpSB2
+	dec	a
+	sta	<dpSB2m
+	lda	<dpC1
+	and	PhMask
+	asl	a
+	adc	MaskOff
+	tax
+	lda	LMask,x
+	sta	<dpLM
+	lda	<dpC1
+	jsr	ColByte
+	sta	<dpSB1
+	cmp	<dpSB2
+	bne	@out
+	lda	<dpLM			; one byte: both edges in it
+	and	<dpRM
+	sta	<dpLM
+@out	rts
+
+SpanApply
+	lda	<dpSpanOK
+	beq	@out
+	ldy	<dpSB1
+	lda	<dpLM
+	jsr	MaskByte
+	cpy	<dpSB2
+	beq	@out
+	iny
+	lda	<dpXor
+	bne	@x
+	lda	<dpVal			; middle: two bytes a store
+@f2	cpy	<dpSB2m
+	bcs	@f1
+	sta	[dpRow],y
+	iny
+	iny
+	bra	@f2
+@f1	cpy	<dpSB2
+	bcs	@last
+	Short8
+	sta	[dpRow],y
+	Long16
+	iny
+	bra	@last
+@x	cpy	<dpSB2m
+	bcs	@x1
+	lda	[dpRow],y
+	eor	#$FFFF
+	sta	[dpRow],y
+	iny
+	iny
+	bra	@x
+@x1	cpy	<dpSB2
+	bcs	@last
+	Short8
+	lda	[dpRow],y
+	eor	#$FF
+	sta	[dpRow],y
+	Long16
+	iny
+@last	lda	<dpRM
+	jmp	MaskByte
+@out	rts
+
+MaskByte				; byte Y of dpRow, pixels in mask A
+	Short8
+	sta	<dpMB
+	ldx	<dpXor
+	bne	@x
+	lda	<dpVal			; dest ^ ((val ^ dest) & mask)
+	eor	[dpRow],y
+	and	<dpMB
+	eor	[dpRow],y
+	sta	[dpRow],y
+	Long16
+	rts
+@x	lda	[dpRow],y
+	eor	<dpMB
+	sta	[dpRow],y
+	Long16
+	rts
+
+* RRect: fill (or invert) the rounded rectangle dpT/dpL/dpBt/dpR,
+* corner insets from the 3-word table at dpCorner.
+RRect
+	lda	<dpT
+	sta	<dpRY
+	jsr	RowAddr
+	lda	#$FFFF
+	sta	<dpLastIn
+@row	lda	<dpRY
+	cmp	<dpBt
+	bcs	@done
+	sec				; k = rows to the nearer edge
+	sbc	<dpT
+	sta	<dpM
+	lda	<dpBt
+	clc
+	sbc	<dpRY			; bottom - y - 1
+	cmp	<dpM
+	bcc	@k
+	lda	<dpM
+@k	cmp	#3
+	bcc	@in
+	lda	#0
+	bra	@ins
+@in	asl	a
+	clc
+	adc	<dpCorner
+	tax
+	lda	|0,x
+@ins	cmp	<dpLastIn
+	beq	@same
+	sta	<dpLastIn
+	sta	<dpM
+	clc
+	adc	<dpL
+	jsr	LogCol
+	sta	<dpC1
+	lda	<dpR
+	sec
+	sbc	<dpM
+	jsr	LogCol
+	sta	<dpC2
+	jsr	SpanPrep
+@same	jsr	SpanApply
+	lda	<dpRow
+	clc
+	adc	#CanRB
+	sta	<dpRow
+	inc	<dpRY
+	bra	@row
+@done	rts
+
+* ------------------------------------------------------------------
+* Labels
+* ------------------------------------------------------------------
+* EnsureSlot: dpStr = label -> A = dpSlot = its atlas slot, rendered
+* into the atlas if this is its first use.
+EnsureSlot
+	lda	<dpStr
+	dec	a
+	dec	a
+	tax
+	lda	|0,x
+	sta	<dpSlot
+	asl	a
+	tax
+	lda	SlotOff,x
+	cmp	#$FFFF
+	bne	@have
+	jsr	RenderSlot
+@have	lda	<dpSlot
+	rts
+
+* RenderSlot: QuickDraw draws label dpStr into the atlas, byte aligned,
+* with an empty byte after it; slot dpSlot records where.
+RenderSlot
+	pha				; keep the caller's port on the stack
+	pha
+	_GetPort
+	PushPtr	AtlPort			; (measured in the atlas's own font,
+	_SetPort			; whatever port the caller had)
+	pha
+	PushK	<dpStr
+	_CStringWidth
+	pla
+	sta	<dpW
+	bit	Is320
+	bmi	@n3
+	clc
+	adc	#3+4			; ceil(w/4) bytes + 1 empty
+	lsr	a
+	lsr	a
+	bra	@n
+@n3	clc
+	adc	#1+2			; (320 mode: ceil(w/2) + 1)
+	lsr	a
+@n	sta	<dpNB
+	clc
+	adc	AtlCol
+	cmp	#CanRB+1
+	bcc	@fits
+	lda	#1			; start the next atlas line
+	sta	AtlCol
+	inc	AtlLine
+@fits	lda	AtlLine
+	cmp	#AtlLines
+	bcc	@room
+	_SetPort
+	rts				; atlas full: label not shown
+@room	ldx	AtlLine
+	lda	AtlCol
+@off	dex
+	bmi	@offd
+	clc
+	adc	#AtlLineB
+	bra	@off
+@offd	pha
+	lda	<dpSlot
+	asl	a
+	tax
+	pla
+	sta	SlotOff,x
+	lda	<dpW
+	jsr	LW			; (logical)
+	sta	SlotW,x
+	lda	AtlCol			; h
+	asl	a
+	bit	Is320
+	bmi	@h
+	asl	a
+@h	pha
+	ldx	AtlLine			; v: baseline of this line
+	lda	#AtlBase
+@v	dex
+	bmi	@vd
+	clc
+	adc	#AtlH
+	bra	@v
+@vd	pha
+	_MoveTo
+	PushK	<dpStr
+	_DrawCString
+	_SetPort
+	lda	AtlCol
+	clc
+	adc	<dpNB
+	sta	AtlCol
+	rts
+
+* BlitLabel: A = slot; draw its ink at local (dpLX, dpLY) in colour
+* dpInk.  The source is byte aligned; the destination may be at any
+* pixel, so each byte is cut from a pair of source bytes.
+BlitLabel
+	asl	a
+	tax
+	lda	SlotOff,x
+	cmp	#$FFFF
+	bne	@ok
+	rts
+@ok	clc
+	adc	<dpAtl
+	dec	a			; (byte before the label: always empty)
+	sta	<dpSrc
+	lda	<dpAtl+2
+	sta	<dpSrc+2
+	lda	SlotW,x
+	sta	<dpW
+	lda	#AtlH
+	sta	<dpRR
+	lda	#CanRB
+	sta	BlitRB
+* BlitSrc: dpW (logical) pixels wide, dpRR rows, from dpSrc (the empty byte
+* before a byte-aligned image; rows BlitRB apart) to dpLX/dpLY, ink
+* dpInk (0 black, else white).
+BlitSrc
+	lda	<dpLX
+	jsr	LogCol
+	sta	<dpC1
+	and	PhMask
+	asl	a
+	bit	Is320
+	bpl	@sh
+	asl	a
+@sh	sta	<dpSh			; right shift, in bits
+	lda	<dpW			; (logical: halve it in 320 mode)
+	bit	Is320
+	bpl	@w
+	lsr	a
+@w	clc
+	adc	<dpC1
+	dec	a
+	jsr	ColByte
+	sta	<dpNB
+	lda	<dpC1
+	jsr	ColByte
+	sta	<dpB1
+	lda	<dpNB
+	sec
+	sbc	<dpB1
+	inc	a
+	sta	<dpNB			; destination bytes a row
+	lda	<dpLY
+	jsr	RowAddr
+	lda	<dpRow
+	clc
+	adc	<dpB1
+	sta	<dpRow
+@row	ldy	#0
+@byte	lda	[dpSrc],y		; previous byte : this byte
+	xba
+	ldx	<dpSh			; shift right 0/2/4/6 bits
+	jmp	(@shift,x)		; (320 mode: 0 or 4)
+@s6	lsr	a
+	lsr	a
+@s4	lsr	a
+	lsr	a
+@s2	lsr	a
+	lsr	a
+@s0	Short8				; A = ink mask for this byte
+	ldx	<dpInk
+	beq	@blk
+	ora	[dpRow],y
+	bra	@st
+@blk	eor	#$FF
+	and	[dpRow],y
+@st	sta	[dpRow],y
+	Long16
+	iny
+	cpy	<dpNB
+	bcc	@byte
+	lda	<dpSrc
+	clc
+	adc	BlitRB
+	sta	<dpSrc
+	lda	<dpRow
+	clc
+	adc	#CanRB
+	sta	<dpRow
+	dec	<dpRR
+	bne	@row
+	rts
+@shift	dc.w	@s0,@s2,@s4,@s6
+
+* ------------------------------------------------------------------
+* Data
+* ------------------------------------------------------------------
+NSlots		EQU	NLabels+NSpecial
+
+LMask		dc.w	$FF,$3F,$0F,$03	; pixels from column&3 to the byte's end
+		dc.w	$FF,$0F		; (320 mode, at MaskOff: column&1)
+RMask		dc.w	$C0,$F0,$FC,$FF	; pixels from the byte's start to column&3
+		dc.w	$F0,$FF
+Corner		dc.w	3,1,0		; key corners (row insets, outside in)
+CornerIn	dc.w	2,1,0		; inside a key's outline
+Corner3		dc.w	4,2,0		; ...in 320 mode (logical: 2 and 1 pixels)
+CornerIn3	dc.w	2,0,0
+NoCorner	dc.w	0,0,0
+
+* Screen mode (PixMode)
+Is320		dc.w	0		; $8000: 320 mode (x halved; no Scientific)
+PhMask		dc.w	3		; pixels a byte - 1
+MaskOff		dc.w	0		; LMask/RMask: 0, or 8 in 320 mode
+ScrW		dc.w	640		; screen width in pixels
+WhiteC		dc.w	3		; white's colour number
+CornerT		dc.w	Corner		; key corner tables
+CornerInT	dc.w	CornerIn
+TapeWv		dc.w	TapeW		; tape panel width (logical)
+BarPad2		dc.w	BarPad*2	; mode bar: a label's padding, both sides
+QRect		dc.w	0,0,0,0		; QRectA's result
+PhysR		dc.w	0,0,0,0		; PhysRect's result
+
+CanHnd		dc.l	0,0,0		; canvas 0 (+ atlas, font), canvases 1, 2
+CanPtr		dc.l	0,0,0		; each mode's canvas
+CanValM		dc.w	0,0,0		; ...and its CanValid, CanW, TapeSig
+CanWM		dc.w	0,0,0		;    while another mode is current
+TapeSigM	dc.w	$FFFF,$FFFF,$FFFF
+TapeSig		dc.w	$FFFF		; (the current canvas's)
+CanMode		dc.w	0		; the mode whose canvas is current
+CanW		dc.w	0		; how wide the canvas has been painted
+KeyBase		dc.w	0		; its first KeyLbl/KeyInv entry (bytes)
+LocStale	dc.w	0		; CanPort not yet pointed at it
+CanSaved	dc.l	0
+CanValid	dc.w	0
+Phase		dc.w	$FFFF
+PressedBtn	dc.w	0		; key drawn pressed (button record), 0 = none
+DirtyN		dc.w	0
+FastOn		dc.w	0		; FlushDirty: straight to the screen
+FastTop		dc.w	0		; window port's boundsRect top, left
+FastLeft	dc.w	0
+FastBB		dc.w	0,0,0,0		; ...the area it may write
+FastR		dc.w	0,0,0,0
+DirtyR		ds.b	8*MaxDirty
+AtlCol		dc.w	1
+BlitRB		dc.w	CanRB		; BlitSrc: source bytes a row
+AtlLine		dc.w	0
+
+CanLoc		dc.w	$80		; LocInfo: SCB, pixels, width, bounds
+		dc.l	0
+		dc.w	CanRB
+		dc.w	0,0,CanRows,640
+AtlLoc		dc.w	$80
+		dc.l	0
+		dc.w	CanRB
+		dc.w	0,0,AtlH*AtlLines,640
+AtlRect		dc.w	0,0,AtlH*AtlLines,640
+
+DynLoc		dc.w	$80		; the display font, when UseDyn
+		dc.l	0
+		dc.w	DynRB
+		dc.w	0,0,DynMaxH,DynRB*4
+Dyn3Loc		dc.w	0		; 320 mode: drawing into that strip
+		dc.l	0
+		dc.w	DynRB
+		dc.w	0,0,DynMaxH,318
+Gly3Loc		dc.w	0		; 320 mode: our glyphs, halved
+		dc.l	0
+		dc.w	GlyRB
+		dc.w	0,0,GlyH,GlyRB*2
+UseDyn		dc.w	0
+DynH		dc.w	0
+DynTab		ds.b	96*4		; per char $20..$7F: x, width (doubled)
+DynChars	dc.b	' 0123456789.,-+eEABCDFNotanumbr',0
+OldFont		dc.l	0
+FontStat	ds.b	6		; FindFontStats: fontID, stats
+FInfo		ds.w	4		; GetFontInfo: ascent, descent, widMax, leading
+
+PortsOpen	dc.w	0		; 1 = AtlPort open, 2 = CanPort
+CanPort		ds.b	$AA
+AtlPort		ds.b	$AA
+SlotOff		ds.w	NSlots		; atlas byte offset, $FFFF = not rendered
+SlotW		ds.w	NSlots		; width in pixels
+KeyLbl		ds.w	MaxBtns*3	; per mode, per key: label last drawn
+KeyInv		ds.w	MaxBtns*3	; ...and inverted? ($FFFF = redraw)

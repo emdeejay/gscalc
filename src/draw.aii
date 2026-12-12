@@ -1,0 +1,1861 @@
+*	draw.aii -- the window's contents: mode bar, display, keypad,
+*	Programmer bit field and paper tape; mouse tracking and keys.
+
+	MACRO
+&lab	PushK	&w			; push a long pointer: our bank : &w
+&lab	pea	DAOpen>>16
+	lda	&w
+	pha
+	MEND
+
+OvalW	EQU	10			; key corner rounding
+OvalH	EQU	6
+
+* ==================================================================
+* Window content procedure (called by the Window Manager for updates):
+* one copy from the canvas, redrawn first only if it is out of date.
+* ==================================================================
+DrawContent
+	phb
+	phk
+	plb
+	phd
+	lda	MyDP
+	tcd
+	lda	CanHnd
+	ora	CanHnd+2
+	beq	@out
+	lda	SaneUp			; (the host may ask for this itself:
+	beq	@go			; drawing formats numbers, so under
+	FGETENV				; our SANE settings, the host's kept)
+	phx
+	pea	0
+	FSETENV
+	jsr	@draw
+	FSETENV
+	bra	@out
+@go	jsr	@draw
+@out	pld
+	plb
+	rtl
+@draw	jsr	ToCanvas
+	jsr	ModeGeometry
+	jsr	CheckPhase
+	lda	CanValid
+	bne	@ok
+	jsr	RenderAll
+@ok	jsr	DirtyAll
+	jmp	FromCanvas
+
+* Window size for the current mode (+ tape panel).
+ModeGeometry
+	lda	Mode
+	asl	a
+	tax
+	lda	ModeW,x
+	sta	BaseW
+	jsr	TapeShown
+	beq	@1
+	lda	TapeWv
+@1	clc				; (A = 0 without the tape)
+	adc	BaseW
+	sta	WinW
+	lda	ModeH,x
+	sta	WinH
+	lda	ModeBtns,x
+	sta	CurBtns
+	jsr	SelectCanvas		; this mode's canvas; painted as wide
+	lda	CanW			; as the window now is?
+	cmp	WinW
+	bcs	@w
+	stz	CanValid
+@w	rts
+
+ClipAll	PushPtr	BigRect
+	_ClipRect
+	rts
+
+* ==================================================================
+* Refresh: bring the window up to date after a key or click.  Only
+* what changed is redrawn (into the canvas) and copied to the window.
+* RefreshKeys: just the keys (a key pressed or released).
+* Safe to call anywhere; the current port is preserved.
+* ==================================================================
+RefreshKeys
+	lda	#1
+	bra	Refr
+Refresh
+	lda	#0
+Refr	sta	KeysOnly
+	lda	WinPtr
+	ora	WinPtr+2
+	bne	@go
+	rts
+@go	jsr	ToCanvas
+	jsr	ModeGeometry
+	jsr	CheckPhase
+	lda	CanValid
+	bne	@inc
+	jsr	RenderAll
+	bra	@show
+@inc	jsr	UpdateKeys
+	lda	KeysOnly
+	bne	@show
+	jsr	DrawDisplay
+	jsr	DrawBits
+	jsr	DrawTape
+@show	lda	ShowAll			; resized: show all of it
+	beq	@fc
+	stz	ShowAll
+	jsr	DirtyAll
+@fc	jmp	FromCanvas
+
+* RenderAll: the whole window, from scratch (port: the canvas).
+RenderAll
+	jsr	ModeGeometry
+	stz	RectA
+	stz	RectA+2
+	lda	WinH
+	sta	RectA+4
+	lda	WinW
+	sta	RectA+6
+	jsr	ClipAll
+	pea	0
+	_SetSolidPenPat
+	jsr	QRectA
+	PushPtr	QRect
+	_PaintRect
+	jsr	InvalKeys
+	lda	Mode			; (the bit field is the Programmer
+	cmp	#mProg			; canvas's alone)
+	bne	@nb
+	stz	BitsValid
+@nb	stz	DispOK
+	lda	#$FFFF
+	sta	TapeSig
+	lda	WinW
+	sta	CanW
+	jsr	UpdateKeys
+	jsr	DrawDisplay
+	jsr	DrawBits
+	jsr	DrawTape
+	jsr	DirtyAll
+	lda	#1
+	sta	CanValid
+	rts
+
+* ==================================================================
+* Keys
+* ==================================================================
+InvalKeys				; forget what every key showed
+	lda	KeyBase
+	clc
+	adc	#(MaxBtns-1)*2
+	tax
+	lda	#$FFFF
+@l	sta	KeyLbl,x
+	cpx	KeyBase
+	beq	@out
+	dex
+	dex
+	bra	@l
+@out	rts
+
+* UpdateKeys: redraw each key whose label or inversion (highlight,
+* pressed) differs from what it showed last.
+UpdateKeys
+	ldx	CurBtns
+	stz	<dpIdx
+@loop	lda	|0,x
+	cmp	#$FFFF
+	beq	@out
+	stx	<dpBtn
+	jsr	BtnLabel		; -> dpStr, A = highlighted
+	ldx	<dpBtn
+	cpx	PressedBtn
+	bne	@np
+	eor	#1
+@np	sta	<dpTmp4
+	lda	<dpIdx
+	asl	a
+	clc
+	adc	KeyBase
+	tax
+	lda	<dpStr
+	cmp	KeyLbl,x
+	bne	@draw
+	lda	<dpTmp4
+	cmp	KeyInv,x
+	beq	@next
+	sta	KeyInv,x		; only pressed/highlight changed: every
+	jsr	FlipBtn			; style draws that as the plain key
+	jsr	AddDirty		; inverted, so invert it back or forth
+	bra	@next
+@draw	lda	<dpStr
+	sta	KeyLbl,x
+	lda	<dpTmp4
+	sta	KeyInv,x
+	jsr	RenderBtn
+	jsr	AddDirty
+@next	inc	<dpIdx
+	lda	<dpBtn
+	clc
+	adc	#bSize
+	tax
+	bra	@loop
+@out	rts
+
+* FlipBtn: invert key dpBtn's rounded rectangle (left in dpT...).
+FlipBtn
+	ldx	<dpBtn
+	lda	|bTop,x
+	sta	<dpT
+	lda	|bLeft,x
+	sta	<dpL
+	lda	|bBottom,x
+	sta	<dpBt
+	lda	|bRight,x
+	sta	<dpR
+	lda	CornerT
+	sta	<dpCorner
+	lda	#1
+	sta	<dpXor
+	jsr	RRect
+	stz	<dpXor
+	rts
+
+* RenderBtn: key dpBtn with label dpStr, inverted if dpTmp4.  Leaves
+* its rectangle in dpT/dpL/dpBt/dpR.  Only the key's own pixels are
+* touched: the shape never changes, so its corners stay background.
+RenderBtn
+	ldx	<dpBtn
+	lda	|bTop,x
+	sta	<dpT
+	lda	|bLeft,x
+	sta	<dpL
+	lda	|bBottom,x
+	sta	<dpBt
+	lda	|bRight,x
+	sta	<dpR
+	stz	<dpXor
+	lda	CornerT
+	sta	<dpCorner
+	lda	|bStyle,x
+	cmp	#stTab
+	beq	@tab
+	cmp	#stPop
+	bne	@notPop
+	jmp	RenderPop
+@notPop	cmp	#stDigit
+	beq	@dig
+	asl	a
+	tax
+	lda	KeyFill,x
+	sta	<dpVal
+	lda	KeyInk,x
+	sta	<dpInk
+	jsr	RRect
+	bra	@label
+@dig	lda	#$FFFF			; digit: white outline, black inside
+	sta	<dpVal
+	jsr	RRect
+	inc	<dpT
+	dec	<dpBt
+	inc	<dpL
+	inc	<dpL
+	dec	<dpR
+	dec	<dpR
+	stz	<dpVal
+	lda	CornerInT
+	sta	<dpCorner
+	jsr	RRect
+	dec	<dpT
+	inc	<dpBt
+	dec	<dpL
+	dec	<dpL
+	inc	<dpR
+	inc	<dpR
+	lda	CornerT
+	sta	<dpCorner
+	lda	#1
+	sta	<dpInk
+@label	jsr	CenterSlot
+	lda	<dpTmp4
+	beq	@out
+	inc	<dpXor			; pressed/highlighted: invert it all
+	jsr	RRect
+	stz	<dpXor
+@out	rts
+@tab	lda	<dpTmp4			; mode bar: selected = white pill
+	beq	@plain
+	lda	#$FFFF
+	sta	<dpVal
+	jsr	RRect
+	stz	<dpInk
+	jmp	CenterSlot
+@plain	stz	<dpVal
+	lda	#NoCorner
+	sta	<dpCorner
+	jsr	RRect
+	lda	#1
+	sta	<dpInk
+	jmp	CenterSlot
+
+* RenderPop: the mode bar's pop-up menu: an outlined box with its
+* label at the left and a down arrow at the right.  The box is a row
+* taller than the toggles, at the top, so the label's glyphs clear the
+* outline; the label and arrow sit as they would in the shorter box.
+RenderPop
+	lda	#$FFFF			; white outline, black inside
+	sta	<dpVal
+	jsr	RRect
+	jsr	Inset1
+	stz	<dpVal
+	lda	CornerInT
+	sta	<dpCorner
+	jsr	RRect
+	jsr	Outset1
+	lda	CornerT
+	sta	<dpCorner
+	lda	#1
+	sta	<dpInk
+	jsr	EnsureSlot		; the label, BarPad in from the left
+	lda	<dpL
+	clc
+	adc	#BarPad
+	sta	<dpLX
+	jsr	LabelY
+	inc	<dpLY			; (the shorter box's middle)
+	lda	<dpSlot
+	jsr	BlitLabel
+	pei	<dpT			; the arrow: rows 13, 9, 5, 1 wide
+	pei	<dpL
+	pei	<dpBt
+	pei	<dpR
+	lda	#NoCorner
+	sta	<dpCorner
+	lda	#$FFFF
+	sta	<dpVal
+	lda	<dpR
+	sec
+	sbc	#BarPad+ArrowW
+	sta	ArrL
+	clc
+	adc	#ArrowW
+	sta	ArrR
+	lda	<dpT
+	clc
+	adc	<dpBt
+	lsr	a
+	dec	a			; (the shorter box's middle - 2)
+	sta	<dpT
+@row	lda	<dpT
+	inc	a
+	sta	<dpBt
+	lda	ArrL
+	sta	<dpL
+	lda	ArrR
+	sta	<dpR
+	jsr	RRect
+	inc	ArrL
+	inc	ArrL
+	dec	ArrR
+	dec	ArrR
+	inc	<dpT
+	lda	ArrL
+	cmp	ArrR
+	bcc	@row
+	pla
+	sta	<dpR
+	pla
+	sta	<dpBt
+	pla
+	sta	<dpL
+	pla
+	sta	<dpT
+	lda	CornerT
+	sta	<dpCorner
+	lda	<dpTmp4			; pressed: invert it all
+	beq	@out
+	inc	<dpXor
+	jsr	RRect
+	stz	<dpXor
+@out	rts
+
+Inset1	inc	<dpT			; the rect less a 1-row, 2-pixel border
+	dec	<dpBt
+	inc	<dpL
+	inc	<dpL
+	dec	<dpR
+	dec	<dpR
+	rts
+Outset1	dec	<dpT
+	inc	<dpBt
+	dec	<dpL
+	dec	<dpL
+	inc	<dpR
+	inc	<dpR
+	rts
+
+* LabelY: dpLY for a label vertically centred in dpT..dpBt.
+LabelY	lda	<dpT			; baseline at the middle + 3
+	clc
+	adc	<dpBt
+	lsr	a
+	clc
+	adc	#3-AtlBase
+	sta	<dpLY
+	rts
+
+* FixBar: space every mode's bar by its labels' real widths (the
+* generated rectangles are estimates): the pop-up at the left margin,
+* the toggles leftwards from the right margin -- the tables list them
+* right to left.  Each label gets BarPad of space on both sides.
+* Needs the atlas (CanvasOpen).
+FixBar
+	stz	ArrL			; mode * 2
+@mode	ldx	ArrL
+	lda	ModeW,x
+	sec
+	sbc	#MARGIN
+	sta	ArrR			; right edge for the next toggle
+	lda	ModeBtns,x
+@btn	sta	<dpBtn
+	tax
+	lda	|0,x
+	cmp	#$FFFF
+	beq	@nextm
+	lda	|bStyle,x
+	cmp	#stTab
+	beq	@tab
+	cmp	#stPop
+	bne	@nx
+	jsr	@width			; pad, label, pad, arrow, pad
+	clc
+	adc	#BarPad+ArrowW+MARGIN
+	sta	|bRight,x
+	lda	#MARGIN
+	sta	|bLeft,x
+	bra	@nx
+@tab	jsr	@width
+	sta	<dpW
+	lda	ArrR
+	sta	|bRight,x
+	sec
+	sbc	<dpW
+	sta	|bLeft,x
+	sec
+	sbc	#BarGap
+	sta	ArrR
+@nx	lda	<dpBtn
+	clc
+	adc	#bSize
+	bra	@btn
+@nextm	inc	ArrL
+	inc	ArrL
+	lda	ArrL
+	cmp	#6
+	bcc	@mode
+	rts
+@width	lda	|bLabel,x		; -> A = label width + 2 pads, X = dpBtn
+	sta	<dpStr
+	jsr	EnsureSlot
+	asl	a
+	tax
+	lda	SlotW,x
+	clc
+	adc	BarPad2
+	ldx	<dpBtn
+	rts
+
+* CenterSlot: label dpStr centred in dpT/dpL/dpBt/dpR, ink dpInk.
+CenterSlot
+	jsr	EnsureSlot
+	asl	a
+	tax
+	lda	<dpL
+	clc
+	adc	<dpR
+	sec
+	sbc	SlotW,x
+	lsr	a
+	sta	<dpLX
+	lda	<dpT			; baseline at the middle + 3
+	clc
+	adc	<dpBt
+	lsr	a
+	clc
+	adc	#3-AtlBase
+	sta	<dpLY
+	lda	<dpSlot
+	jmp	BlitLabel
+
+* BtnLabel: dpBtn -> dpStr = label to show, A = 1 if highlighted.
+BtnLabel
+	ldx	<dpBtn
+	lda	|bLabel,x
+	ldy	Second
+	beq	@1
+	lda	|bLabel2,x
+@1	sta	<dpStr
+	stz	<dpTmp3			; highlight
+	lda	|bAct,x
+	cmp	#kAC
+	bne	@n1
+	lda	Entering
+	beq	@q
+	lda	ErrFlag
+	bne	@q
+	lda	#LblC
+	sta	<dpStr
+	bra	@q
+@n1	cmp	#kRad
+	bne	@n2
+	lda	RadMode
+	beq	@q
+	lda	#LblDeg
+	sta	<dpStr
+	bra	@q
+@n2	cmp	#kSecond
+	bne	@n3
+	lda	Second
+	sta	<dpTmp3
+	bra	@q
+@q	lda	<dpTmp3
+	rts
+@n3	ldy	RPNOn
+	beq	@n4
+	ldy	#LblEnter
+	cmp	#kEq
+	beq	@set
+	ldy	#LblSwap
+	cmp	#kLParen
+	beq	@set
+	ldy	#LblRoll
+	cmp	#kRParen
+	beq	@set
+@n4	ldy	#16			; base keys
+	cmp	#kHex
+	beq	@base
+	ldy	#10
+	cmp	#kDec
+	beq	@base
+	ldy	#8
+	cmp	#kOct
+	beq	@base
+	ldy	#0			; mode bar
+	cmp	#kModeBasic
+	beq	@mode
+	iny
+	cmp	#kModeSci
+	beq	@mode
+	iny
+	cmp	#kModeProg
+	beq	@mode
+	cmp	#kRPN
+	bne	@n5
+	lda	RPNOn
+	sta	<dpTmp3
+	bra	@fin
+@n5	cmp	#kTape
+	bne	@n6
+	lda	TapeOn
+	sta	<dpTmp3
+	bra	@fin
+@n6	cmp	#kSep
+	bne	@fin
+	lda	SepOn
+	sta	<dpTmp3
+	bra	@fin
+@set	sty	<dpStr
+	bra	@fin
+@base	cpy	Base
+	bne	@fin
+	inc	<dpTmp3
+	bra	@fin
+@mode	cpy	Mode
+	bne	@fin
+	inc	<dpTmp3
+@fin	lda	<dpTmp3
+	rts
+
+* Action of the button at dpBtn (2nd layer aware).
+BtnAction
+	ldx	<dpBtn
+	lda	|bAct,x
+	ldy	Second
+	beq	@out
+	lda	|bAct2,x
+@out	rts
+
+* ==================================================================
+* Display
+* ==================================================================
+DrawDisplay
+* the small line: indicators, and the expression (or y in RPN)
+	stz	IndFlags			; indicator flags: Rad 1, M 2
+	lda	Mode
+	cmp	#mSci
+	bne	@f1
+	lda	RadMode
+	beq	@f1
+	inc	IndFlags
+@f1	lda	MemFlag
+	beq	@f2
+	lda	IndFlags
+	ora	#2
+	sta	IndFlags
+@f2	lda	RPNOn
+	beq	@expr
+	lda	#$3A79			; 'y:'
+	sta	SmallBuf
+	lda	#$2020			; ' ' (the second byte is the value's)
+	sta	SmallBuf+2
+	lda	#YReg
+	ldx	#SmallBuf+3
+	jsr	FormatShort
+	lda	#SmallBuf
+	bra	@small
+@expr	lda	#ExprBuf
+@small	sta	<dpStr
+	tax				; changed since it was drawn?
+	ldy	#LastSmall
+	jsr	StrSync
+	bcs	@redraw
+	lda	DispOK
+	beq	@redraw
+	lda	IndFlags
+	cmp	LastFlags
+	bne	@redraw
+	brl	@big
+@redraw	lda	IndFlags
+	sta	LastFlags
+	lda	#DispTop
+	sta	<dpT
+	lda	#DispSplit
+	sta	<dpBt
+	jsr	DispSpan		; black, and queued
+	lda	#DispTop
+	sta	RectA
+	lda	#MARGIN
+	sta	RectA+2
+	lda	#DispSplit
+	sta	RectA+4
+	lda	BaseW
+	sec
+	sbc	#MARGIN
+	sta	RectA+6
+	jsr	QRectA
+	PushPtr	QRect
+	_ClipRect
+	lda	WhiteC
+	pha
+	_SetForeColor
+	lda	#MARGIN+2		; indicators, top left
+	sta	<dpX
+	lda	IndFlags
+	lsr	a
+	bcc	@noRad
+	lda	#IndRad
+	jsr	SmallText
+@noRad	lda	IndFlags
+	and	#2
+	beq	@noMem
+	lda	#IndMem
+	jsr	SmallText
+@noMem	lda	LastSmall		; the line, right-aligned (its copy:
+	beq	@sdone			; SmallText took dpStr)
+	lda	#LastSmall
+	sta	<dpStr
+	pha
+	PushK	<dpStr
+	_CStringWidth
+	pla
+	jsr	LW
+	sta	<dpTmp
+	lda	RectA+6
+	sec
+	sbc	#3
+	sbc	<dpTmp
+	jsr	QX
+	pha
+	pea	DispTop+9
+	_MoveTo
+	PushK	<dpStr
+	_DrawCString
+@sdone	jsr	ClipAll
+* the big number: as many digits as fit
+@big	stz	FmtLimit
+	stz	Tight
+	lda	UseDyn
+	sta	SavDyn
+	jsr	MaxDigits
+	sta	<dpCnt
+@fit	jsr	FormatX
+	jsr	MeasureBig
+	sta	<dpTmp
+	lda	BaseW
+	sec
+	sbc	#2*MARGIN+4
+	cmp	<dpTmp
+	bcs	@fits
+	lda	Tight
+	bne	@fewer
+	lda	#2
+	sta	Tight
+	bra	@fit
+@fewer	lda	Mode			; Programmer's can't lose digits,
+	cmp	#mProg			; typed or not: first the separators
+	beq	@prog			; go, then (640 mode) the narrower own
+	lda	Entering		; glyphs come in for Helvetica
+	beq	@digits
+	lda	NoSep			; typed text can't lose digits either,
+	bne	@fits			; only separators turned on after it
+	inc	NoSep			; was typed
+	bra	@fit
+@prog	lda	NoSep
+	bne	@own
+	lda	#1
+	sta	NoSep
+	bra	@fit
+@own	lda	UseDyn
+	beq	@fits
+	bit	Is320
+	bmi	@fits
+	stz	UseDyn
+	bra	@fit
+@digits	lda	<dpCnt
+	cmp	#4
+	bcc	@fits
+	dec	<dpCnt
+	lda	<dpCnt
+	sta	FmtLimit
+	bra	@fit
+@fits	stz	FmtLimit
+	lda	<dpCnt			; (for the tests: the digits shown, and
+	sta	DispN			; whether the number starts off the
+	stz	DispClip		; display's left edge)
+	lda	BaseW
+	sec
+	sbc	#MARGIN+2
+	sbc	<dpTmp
+	sta	<dpX
+	cmp	#MARGIN
+	bpl	@in
+	inc	DispClip
+@in	ldx	#DispStr		; changed since it was drawn?
+	ldy	#LastDisp
+	jsr	StrSync
+	bcs	@draw
+	lda	DispOK
+	beq	@draw
+	lda	<dpX
+	cmp	#MARGIN
+	bpl	@sx
+	lda	#MARGIN
+@sx	cmp	LastX
+	bne	@draw
+	bra	@ret
+@draw	lda	#MARGIN			; clear from the leftmost of the old
+	ldx	DispOK			; number and the new (no further left
+	beq	@l1			; than the display)
+	lda	<dpX
+	cmp	#MARGIN
+	bmi	@m
+	cmp	LastX
+	bcc	@l1
+	lda	LastX
+	bra	@l1
+@m	lda	#MARGIN
+@l1	sta	<dpL
+	lda	<dpX			; (the old number started no further
+	cmp	#MARGIN			; left than the display)
+	bpl	@lx
+	lda	#MARGIN
+@lx	sta	LastX
+	lda	#1
+	sta	DispOK
+	lda	#DispSplit
+	sta	<dpT
+	lda	#DispBot+1
+	sta	<dpBt
+	jsr	DispSpanL
+	lda	UseDyn			; (our own glyphs go through QuickDraw)
+	bne	@ch0
+	jsr	QRectA
+	PushPtr	QRect
+	_ClipRect
+@ch0	ldx	#0
+@ch	lda	DispStr,x
+	and	#$00FF
+	beq	@done
+	phx
+	ldx	<dpX			; (only what fits)
+	cpx	#MARGIN
+	bmi	@skip
+	jsr	DrawGlyph
+	bra	@nx
+@skip	jsr	GlyphW
+	clc
+	adc	<dpX
+	sta	<dpX
+@nx	plx
+	inx
+	bra	@ch
+@done	jsr	ClipAll
+@ret	lda	SavDyn			; (Helvetica back, if it was set aside)
+	sta	UseDyn
+	stz	NoSep
+	rts
+
+* DispSpan: rows dpT..dpBt of the display, black, queued for the
+* window; RectA = that rectangle.  DispSpanL: from column dpL.
+DispSpan
+	lda	#MARGIN
+	sta	<dpL
+DispSpanL
+	lda	BaseW
+	sec
+	sbc	#MARGIN
+	sta	<dpR
+	stz	<dpVal
+	stz	<dpXor
+	lda	#NoCorner
+	sta	<dpCorner
+	jsr	RRect
+	lda	<dpT
+	sta	RectA
+	lda	<dpL
+	sta	RectA+2
+	lda	<dpBt
+	sta	RectA+4
+	lda	<dpR
+	sta	RectA+6
+	jmp	AddDirty
+
+* StrSync: X = C string, Y = its last-drawn copy (both in our bank).
+* C set = they differed, and the copy has been brought up to date.
+StrSync
+	stx	<dpPtr
+	sty	<dpPtr2
+	Short8
+	ldy	#0
+@c	lda	(dpPtr),y
+	cmp	(dpPtr2),y
+	bne	@cp
+	cmp	#0
+	beq	@same
+	iny
+	bra	@c
+@cp	lda	(dpPtr),y
+	sta	(dpPtr2),y
+	beq	@diff
+	iny
+	bra	@cp
+@diff	Long16
+	sec
+	rts
+@same	Long16
+	clc
+	rts
+
+* SmallText: A = C string at dpX on the indicator line; advances dpX.
+SmallText
+	sta	<dpStr
+	lda	<dpX
+	jsr	QX
+	pha
+	pea	DispTop+9
+	_MoveTo
+	PushK	<dpStr
+	_DrawCString
+	pha
+	PushK	<dpStr
+	_CStringWidth
+	pla
+	jsr	LW
+	clc
+	adc	#6
+	adc	<dpX
+	sta	<dpX
+	rts
+
+* Glyph metrics: A = char -> X = table offset, A = drawn width.  The
+* display font is DynTab/DynLoc (Helvetica, rendered at open) when
+* UseDyn, else our own GlyTab/GlyLoc.
+GlyphW
+	sec
+	sbc	#$20
+	bcc	@none
+	cmp	#$60
+	bcs	@none
+	asl	a
+	asl	a
+	tax
+	lda	UseDyn
+	beq	@st
+	lda	DynTab+2,x
+	bra	@w
+@st	lda	GlyTab+2,x
+@w	cmp	#15
+	bcc	@out
+	sec
+	sbc	Tight
+@out	rts
+@none	ldx	#0
+	lda	#0
+	rts
+
+* EntryFits: C set if the number being typed fits the display at its
+* tightest (typed text isn't shortened, as results are).
+EntryFits
+	lda	Tight
+	pha
+	lda	#2
+	sta	Tight
+	jsr	FormatX
+	jsr	MeasureBig
+	sta	<dpTmp
+	pla
+	sta	Tight
+	lda	BaseW
+	sec
+	sbc	#2*MARGIN+4
+	cmp	<dpTmp
+	rts
+
+MeasureBig				; -> A = pixel width of DispStr
+	stz	<dpTmp2
+	ldy	#0
+@l	lda	DispStr,y
+	and	#$00FF
+	beq	@d
+	phy
+	jsr	GlyphW
+	ply
+	clc
+	adc	<dpTmp2
+	sta	<dpTmp2
+	iny
+	bra	@l
+@d	lda	<dpTmp2
+	rts
+
+DrawGlyph				; A = char, at dpX; advances dpX
+	jsr	GlyphW
+	cmp	#0
+	bne	*+5
+	brl	@out
+	sta	<dpTmp3
+	lda	UseDyn
+	beq	@qd
+	lda	DynTab,x		; Helvetica: copy it from the strip
+	lsr	a			; (each glyph is byte-aligned there)
+	lsr	a
+	dec	a			; (from the empty byte before it)
+	clc
+	adc	DynLoc+2
+	sta	<dpSrc
+	lda	DynLoc+4
+	sta	<dpSrc+2
+	lda	<dpTmp3
+	sta	<dpW
+	lda	<dpX
+	sta	<dpLX
+	lda	#DispBot+1		; bottom-aligned in the display
+	sec
+	sbc	DynH
+	sta	<dpLY
+	lda	DynH
+	sta	<dpRR
+	lda	#DynRB
+	sta	BlitRB
+	lda	#1
+	sta	<dpInk
+	jsr	BlitSrc
+	bra	@adv
+@qd
+	stz	SrcRect			; source rect within the strip
+	lda	UseDyn
+	beq	@st
+	lda	DynH
+	sta	SrcRect+4
+	lda	DynTab,x
+	bra	@x
+@st	lda	#GlyH
+	sta	SrcRect+4
+	lda	GlyTab,x
+@x	sta	SrcRect+2
+	clc
+	adc	<dpTmp3
+	sta	SrcRect+6
+	bit	Is320
+	bmi	@g3
+	lda	UseDyn
+	beq	@sl
+	PushPtr	DynLoc
+	bra	@sr
+@sl	PushPtr	GlyLoc
+@sr	PushPtr	SrcRect
+	lda	<dpX
+	bra	@dx
+@g3	lda	SrcRect+2		; 320 mode: the halved strip, at half x
+	lsr	a
+	sta	SrcRect+2
+	lda	SrcRect+6
+	inc	a
+	lsr	a
+	sta	SrcRect+6
+	PushPtr	Gly3Loc
+	PushPtr	SrcRect
+	lda	<dpX
+	jsr	QX
+@dx	pha
+	lda	#DispBot+1		; bottom-aligned in the display
+	sec
+	sbc	SrcRect+4
+	pha
+	pea	modeOR			; (the cell may overlap the line above)
+	_PPToPort
+@adv	lda	<dpX
+	clc
+	adc	<dpTmp3
+	sta	<dpX
+@out	rts
+
+* ==================================================================
+* Programmer bit field: bits 63..32 above 31..0, in nibbles.
+* ==================================================================
+BitPitch	EQU	11
+GrpPitch	EQU	49
+BitRowH		EQU	11
+
+DrawBits				; (only the digits whose bit changed;
+	lda	Is320			; none in 320 mode)
+	bne	@no
+	lda	Mode
+	cmp	#mProg
+	beq	@go
+@no	rts
+@go	jsr	XToA
+	ldy	#0			; Y = any bit changed
+	ldx	#6
+@x	lda	<dpA,x
+	eor	LastBits,x
+	sta	<dpC,x			; dpC = bits that changed
+	beq	@x1
+	iny
+@x1	lda	<dpA,x
+	sta	LastBits,x
+	dex
+	dex
+	bpl	@x
+	lda	BitsValid
+	bne	@inc
+	lda	#1			; first time: all 64, on a cleared field
+	sta	BitsValid
+	sta	BitsFull
+	lda	#$FFFF
+	sta	<dpC
+	sta	<dpC+2
+	sta	<dpC+4
+	sta	<dpC+6
+	jsr	FieldRect
+	stz	<dpVal
+	stz	<dpXor
+	lda	#NoCorner
+	sta	<dpCorner
+	jsr	RRect
+	bra	@draw
+@inc	tya
+	bne	@chg
+	rts
+@chg	stz	BitsFull
+	jsr	FieldRect
+@draw	jsr	AddDirty
+	lda	#LblBit0		; the two digits' atlas slots
+	sta	<dpStr
+	jsr	EnsureSlot
+	sta	<dpTmp
+	lda	#LblBit1
+	sta	<dpStr
+	jsr	EnsureSlot
+	sta	<dpTmp2
+	lda	#1
+	sta	<dpInk
+	stz	<dpI			; bit position 0..63 from the top
+@bit	lda	<dpI
+	cmp	#64
+	bcs	@out
+	jsr	I64Shl1			; C = this bit
+	lda	#0
+	rol	a
+	sta	<dpTmp4
+	asl	<dpC			; C = it changed
+	rol	<dpC+2
+	rol	<dpC+4
+	rol	<dpC+6
+	bcc	@nx
+	jsr	BitXY			; -> dpX, dpY
+	lda	BitsFull
+	bne	@clr
+	lda	<dpY			; clear the digit's cell
+	sta	<dpT
+	clc
+	adc	#AtlH
+	sta	<dpBt
+	lda	<dpX
+	sta	<dpL
+	clc
+	adc	#BitPitch-2
+	sta	<dpR
+	stz	<dpVal
+	stz	<dpXor
+	lda	#NoCorner
+	sta	<dpCorner
+	jsr	RRect
+@clr	lda	<dpX
+	sta	<dpLX
+	lda	<dpY			; (baseline dpY+8)
+	clc
+	adc	#8-AtlBase
+	sta	<dpLY
+	lda	<dpTmp
+	ldx	<dpTmp4
+	beq	@z
+	lda	<dpTmp2
+@z	jsr	BlitLabel
+@nx	inc	<dpI
+	bra	@bit
+@out	rts
+
+FieldRect				; the bit field's rectangle -> dpT..dpR
+	lda	#BitsTop
+	sta	<dpT
+	lda	#MARGIN
+	sta	<dpL
+	lda	#BitsTop+2*BitRowH
+	sta	<dpBt
+	lda	BaseW
+	sec
+	sbc	#MARGIN
+	sta	<dpR
+	rts
+
+BitXY					; dpI -> dpX, dpY of that digit
+	lda	<dpI
+	and	#31
+	lsr	a
+	lsr	a
+	tax				; group 0..7
+	lda	#MARGIN+2
+@g	dex
+	bmi	@gd
+	clc
+	adc	#GrpPitch
+	bra	@g
+@gd	sta	<dpX
+	lda	<dpI
+	and	#3
+	tax
+@b	dex
+	bmi	@bd
+	lda	<dpX
+	clc
+	adc	#BitPitch
+	sta	<dpX
+	bra	@b
+@bd	lda	#BitsTop
+	ldx	<dpI
+	cpx	#32
+	bcc	@r
+	clc
+	adc	#BitRowH
+@r	sta	<dpY
+	rts
+
+* Click in the bit field?  C clear = handled.
+BitClick
+	lda	Is320			; (no bit field in 320 mode)
+	bne	@no0
+	lda	Mode
+	cmp	#mProg
+	bne	@no0
+	lda	ErrFlag			; (no number to edit: AC or a digit
+	beq	@go			; first)
+@no0	sec
+	rts
+@go	stz	<dpI
+@l	jsr	BitXY
+	lda	PtA			; v in [dpY, dpY+BitRowH)
+	cmp	<dpY
+	bcc	@nx
+	sec
+	sbc	<dpY
+	cmp	#BitRowH
+	bcs	@nx
+	lda	PtA+2			; h in [dpX-2, dpX+BitPitch-2)
+	clc
+	adc	#2
+	cmp	<dpX
+	bcc	@nx
+	sec
+	sbc	<dpX
+	cmp	#BitPitch
+	bcs	@nx
+	lda	#63			; toggle bit 63 - dpI of X
+	sec
+	sbc	<dpI
+	pha
+	lsr	a
+	lsr	a
+	lsr	a
+	tax
+	pla
+	and	#7
+	tay
+	lda	#1
+@sh	dey
+	bmi	@sd
+	asl	a
+	bra	@sh
+@sd	Short8
+	eor	XReg,x
+	sta	XReg,x
+	Long16
+	stz	LiftOK			; (X edited in place: RPN doesn't lift)
+	lda	Entering		; ("(-" and a bit: the bit, not minus
+	beq	@nv			; what follows)
+	stz	EntNeg
+@nv	jsr	BeginValue
+	jsr	ValueDone
+	lda	#evBit
+	sta	EvKind
+	lda	#63
+	sec
+	sbc	<dpI
+	sta	EvAct
+	jsr	Refresh
+	clc
+	rts
+@nx	inc	<dpI
+	lda	<dpI
+	cmp	#64
+	bcc	@l
+@no	sec
+	rts
+
+* ==================================================================
+* Paper tape panel (right of the keypad), newest line at the bottom.
+* ==================================================================
+* TapeShown: A (and Z) = whether the tape panel is showing: TapeOn,
+* except in 320-mode Programmer, which has no room for it.
+TapeShown
+	lda	Is320
+	beq	@on
+	lda	Mode
+	cmp	#mProg
+	bne	@on
+	lda	#0
+	rts
+@on	lda	TapeOn
+	rts
+
+DrawTape				; (only when a line was added or cleared)
+	jsr	TapeShown
+	bne	@go
+	rts
+@go	lda	TapeSerial		; (head and count repeat once the
+	cmp	TapeSig			; ring is full)
+	bne	@new
+	rts
+@new	sta	TapeSig
+	jsr	ClipAll
+	lda	#DispTop
+	sta	RectA
+	lda	BaseW
+	sta	RectA+2
+	lda	WinH
+	sec
+	sbc	#5
+	sta	RectA+4
+	lda	WinW
+	sec
+	sbc	#MARGIN
+	sta	RectA+6
+	lda	WhiteC
+	pha
+	_SetSolidPenPat
+	jsr	QRectA
+	PushPtr	QRect
+	lda	#OvalW
+	jsr	QX
+	pha
+	pea	OvalH
+	_PaintRRect
+	PushPtr	QRect
+	_ClipRect
+	pea	0
+	_SetForeColor
+	lda	RectA+4
+	sec
+	sbc	#4
+	sta	<dpY			; baseline
+	lda	TapeHead
+	sta	<dpJ
+	stz	<dpI
+@line	lda	<dpI
+	cmp	TapeCount
+	bcs	@out
+	lda	<dpY
+	sec
+	sbc	#9
+	cmp	RectA
+	bcc	@out
+	lda	<dpJ			; previous slot
+	bne	@1
+	lda	#TapeLines
+@1	dec	a
+	sta	<dpJ
+	asl	a
+	asl	a
+	asl	a
+	asl	a
+	asl	a
+	clc
+	adc	#TapeBuf
+	sta	<dpStr
+	pha
+	PushK	<dpStr
+	_CStringWidth
+	pla
+	jsr	LW
+	sta	<dpTmp
+	lda	RectA+6
+	sec
+	sbc	#5
+	sbc	<dpTmp
+	jsr	QX
+	pha
+	lda	<dpY
+	pha
+	_MoveTo
+	PushK	<dpStr
+	_DrawCString
+	lda	<dpY
+	sec
+	sbc	#10
+	sta	<dpY
+	inc	<dpI
+	bra	@line
+@out	jsr	ClipAll
+	lda	RectA			; queue the panel for the window
+	sta	<dpT
+	lda	RectA+2
+	sta	<dpL
+	lda	RectA+4
+	sta	<dpBt
+	lda	RectA+6
+	sta	<dpR
+	jmp	AddDirty
+
+* ==================================================================
+* Mouse
+* ==================================================================
+HandleClick
+	lda	#evMiss
+	sta	EvKind
+	lda	Flashing		; the mouse owns PressedBtn now: a
+	beq	@nf			; typed key's highlight goes at once
+	stz	Flashing		; (a click on no key would leave it)
+	stz	PressedBtn
+	jsr	RefreshKeys
+@nf	ldy	#evWhere		; global -> local
+	lda	[dpEvent],y
+	sta	PtA
+	iny
+	iny
+	lda	[dpEvent],y
+	sta	PtA+2
+	PushPtr	PtA
+	_GlobalToLocal
+	jsr	PtLog
+	jsr	ModeGeometry
+	ldx	CurBtns
+@find	lda	|0,x
+	cmp	#$FFFF
+	beq	@notBtn
+	stx	<dpBtn
+	jsr	PtInBtn
+	bcc	@track
+	lda	<dpBtn
+	clc
+	adc	#bSize
+	tax
+	bra	@find
+@notBtn	jmp	BitClick
+@track	ldx	<dpBtn
+	lda	|bStyle,x
+	cmp	#stPop
+	bne	@key
+	jmp	PopMode
+@key	lda	<dpBtn			; pressed until the mouse leaves
+	sta	ClickBtn
+	sta	PressedBtn
+	lda	#1
+	sta	<dpInside
+	jsr	RefreshKeys
+@still	pha
+	pea	0
+	_StillDown
+	pla
+	beq	@up
+	PushPtr	PtA
+	_GetMouse
+	jsr	PtLog
+	lda	ClickBtn
+	sta	<dpBtn
+	jsr	PtInBtn
+	lda	#0
+	rol	a
+	eor	#1			; 1 = inside
+	cmp	<dpInside
+	beq	@still
+	sta	<dpInside
+	tax
+	beq	@off
+	lda	ClickBtn
+@off	sta	PressedBtn
+	jsr	RefreshKeys
+	bra	@still
+@up	stz	PressedBtn
+	lda	<dpInside
+	beq	@out
+	lda	ClickBtn		; (its Refresh draws the key released)
+	sta	<dpBtn
+	jsr	BtnAction
+	sta	EvAct
+	ldx	#evBtn
+	stx	EvKind
+	jmp	DoKeyAction
+@out	rts
+
+* PopMode: the Mode pop-up was pressed (dpBtn).  The Menu Manager
+* tracks the mouse; its choice switches mode as Command-1/2/3 would.
+PopMode
+	lda	ModeMenuH
+	ora	ModeMenuH+2
+	bne	@menu
+	lda	Mode			; (no menu: just step to the next mode)
+@inc	inc	a
+	cmp	#3
+	bcc	@nm
+	lda	#0
+@nm	cmp	#mSci
+	bne	@go
+	ldx	Is320			; (none in 320 mode)
+	bne	@inc
+@go	clc
+	adc	#kModeBasic
+	jmp	DoKeyAction
+@menu	lda	<dpBtn
+	sta	PressedBtn
+	sta	ClickBtn
+	jsr	RefreshKeys		; drawn pressed while the menu is up
+	jsr	ModeMarks
+	ldx	ClickBtn		; where: the box's top left, global
+	lda	|bTop,x
+	sta	PtA
+	lda	|bLeft,x
+	jsr	QX			; (the window's pixels: halved in 320)
+	sta	PtA+2
+	PushPtr	PtA
+	_LocalToGlobal
+	pha				; keep our port on the stack
+	pha
+	_GetPort
+	pha				; the menu draws in the Menu Manager's
+	pha				; port, so it can go past our window
+	_GetMenuMgrPort
+	_SetPort
+	pha				; result: the item chosen, or 0
+	lda	Mode
+	clc
+	adc	#MItemBase
+	pha				; current item (opens over the box)
+	lda	PtA+2
+	pha				; left
+	lda	PtA
+	pha				; top
+	pea	0			; flag: plain pop-up
+	lda	ModeMenuH+2
+	pha
+	lda	ModeMenuH
+	pha
+	_PopUpMenuSelect
+	pla
+	sta	PopSel
+	_SetPort
+	stz	PressedBtn
+	jsr	RefreshKeys
+	lda	PopSel
+	beq	@out
+	sec
+	sbc	#MItemBase
+	cmp	#3
+	bcs	@out
+	cmp	Mode
+	beq	@out
+	clc
+	adc	#kModeBasic
+	jmp	DoKeyAction
+@out	rts
+
+* ModeMarks: check the current mode's item in the Mode menu.  (Check-
+* MItem only finds items in the menu bar; this menu is never there,
+* so the mark is set in the item records: they follow the menu
+* record's 24-byte header, 12 bytes each, mark at offset 4.)
+ModeMarks
+	lda	ModeMenuH
+	sta	<dpSrc
+	lda	ModeMenuH+2
+	sta	<dpSrc+2
+	ldy	#2
+	lda	[dpSrc],y
+	tax
+	lda	[dpSrc]
+	sta	<dpSrc
+	stx	<dpSrc+2
+	ldy	#24+4
+	ldx	#0
+@item	lda	#0
+	cpx	Mode
+	bne	@set
+	lda	#$12			; check mark
+@set	sta	[dpSrc],y
+	tya
+	clc
+	adc	#12
+	tay
+	inx
+	cpx	#3
+	bcc	@item
+	rts
+
+* MakeModeMenu: the Mode menu, at each open.  NewMenu rewrites its
+* string in place, so it gets a fresh copy of the template every time.
+MakeModeMenu
+	lda	Is320
+	bne	@t3
+	Short8
+	ldx	#ModeMenuEnd-ModeMenuTpl-1
+@cp	lda	ModeMenuTpl,x
+	sta	ModeMenuBuf,x
+	dex
+	bpl	@cp
+	bra	@new
+@t3	Short8				; 320 mode: Scientific dimmed
+	ldx	#ModeMenuEnd3-ModeMenuTpl3-1
+@cp3	lda	ModeMenuTpl3,x
+	sta	ModeMenuBuf,x
+	dex
+	bpl	@cp3
+@new	Long16
+	pha
+	pha
+	PushPtr	ModeMenuBuf
+	_NewMenu
+	pla
+	sta	ModeMenuH
+	pla
+	sta	ModeMenuH+2
+	bcc	@ok
+	stz	ModeMenuH
+	stz	ModeMenuH+2
+@ok	rts
+
+KillModeMenu
+	lda	ModeMenuH
+	ora	ModeMenuH+2
+	beq	@out
+	lda	ModeMenuH+2
+	pha
+	lda	ModeMenuH
+	pha
+	_DisposeMenu
+	stz	ModeMenuH
+	stz	ModeMenuH+2
+@out	rts
+
+PtInBtn					; PtA in button dpBtn?  C clear = yes
+	ldx	<dpBtn
+	lda	PtA
+	cmp	|bTop,x
+	bmi	@no
+	cmp	|bBottom,x
+	bpl	@no
+	lda	PtA+2
+	cmp	|bLeft,x
+	bmi	@no
+	cmp	|bRight,x
+	bpl	@no
+	clc
+	rts
+@no	sec
+	rts
+
+* ==================================================================
+* Keyboard.  C set on return = not ours (let the system have it).
+* ==================================================================
+HandleKey
+	ldy	#evMessage
+	lda	[dpEvent],y
+	and	#$007F
+	sta	<dpCh
+	ldy	#evModifiers
+	lda	[dpEvent],y
+	and	#appleKey
+	beq	@plain
+	ldx	#CmdKeys
+	jsr	LookupKey
+	bcs	@notOurs
+	ldx	Is320			; 320 mode: no Scientific
+	beq	@cmd
+	cmp	#kModeSci
+	beq	@beep
+@cmd	sta	EvAct
+	ldx	#evKey
+	stx	EvKind
+	jsr	DoKeyAction		; (no flash for menu-style commands)
+	clc
+	rts
+@beep	sta	EvAct
+	ldx	#evRefused
+	stx	EvKind
+	jsr	Beep
+	clc
+	rts
+@plain	lda	Mode
+	cmp	#mProg
+	bne	@noHex
+	lda	<dpCh			; hex digits a-f in Programmer
+	jsr	CharDigit
+	bcc	@digit
+@noHex	lda	<dpCh
+	cmp	#'0'
+	bcc	@tab
+	cmp	#'9'+1
+	bcs	@tab
+	sec
+	sbc	#'0'
+@digit	bra	@act
+@tab	ldx	#PlainKeys
+	jsr	LookupKey
+	bcs	@notOurs
+	cmp	#kLParen		; Basic has no brackets: ( and ) are
+	beq	@par			; RPN's swap and roll there
+	cmp	#kRParen
+	bne	@act
+@par	ldx	Mode
+	bne	@act
+	ldx	RPNOn
+	beq	@notOurs
+@act	sta	EvAct
+	ldx	#evKey
+	stx	EvKind
+	pha
+	jsr	FlashKey
+	pla
+	jsr	DoKeyAction		; (its Refresh draws the key pressed)
+	clc
+	rts
+@notOurs
+	lda	#evNotOurs
+	sta	EvKind
+	sec
+	rts
+
+* LookupKey: X = table of (char, action, mode mask) -> A = action.
+LookupKey
+@l	lda	|0,x
+	beq	@no
+	cmp	<dpCh
+	bne	@nx
+	lda	|4,x			; mode mask: bit per mode
+	ldy	Mode
+@m	dey
+	bmi	@mt
+	lsr	a
+	bra	@m
+@mt	lsr	a
+	bcc	@nx
+	lda	|2,x
+	clc
+	rts
+@nx	txa
+	clc
+	adc	#6
+	tax
+	bra	@l
+@no	sec
+	rts
+
+* FlashKey: mark the key the keyboard just "pressed" (A = action).
+* The action's Refresh draws it pressed along with the result, and a
+* run action (DoRun) releases it FlashT ticks later; nothing waits.
+FlashKey
+	sta	<dpOp
+	ldx	CurBtns
+@l	lda	|0,x
+	cmp	#$FFFF
+	beq	@out
+	lda	|bStyle,x
+	cmp	#stTab
+	beq	@nx
+	stx	<dpBtn
+	jsr	BtnAction
+	cmp	<dpOp
+	beq	@hit
+	ldx	<dpBtn
+@nx	txa
+	clc
+	adc	#bSize
+	tax
+	bra	@l
+@hit	lda	<dpBtn
+	sta	PressedBtn
+	lda	#1
+	sta	Flashing
+	pha
+	pha
+	_TickCount
+	pla
+	sta	FlashT0
+	pla
+@out	rts
+
+MB	EQU	1			; mode masks
+MS	EQU	2
+MP	EQU	4
+MA	EQU	7
+MF	EQU	3			; float modes
+
+CmdKeys	dc.w	'1',kModeBasic,MA
+	dc.w	'2',kModeSci,MA
+	dc.w	'3',kModeProg,MA
+	dc.w	'r',kRPN,MA
+	dc.w	'R',kRPN,MA
+	dc.w	't',kTape,MA
+	dc.w	'T',kTape,MA
+	dc.w	',',kSep,MA
+	dc.w	'c',kCopy,MA
+	dc.w	'C',kCopy,MA
+	dc.w	'v',kPaste,MA
+	dc.w	'V',kPaste,MA
+	dc.w	0
+
+PlainKeys
+	dc.w	'.',kDot,MF
+	dc.w	'+',kAdd,MA
+	dc.w	'-',kSub,MA
+	dc.w	'*',kMul,MA
+	dc.w	'x',kMul,MA
+	dc.w	'X',kMul,MA
+	dc.w	'/',kDiv,MA
+	dc.w	'=',kEq,MA
+	dc.w	$0D,kEq,MA
+	dc.w	$03,kEq,MA		; (keypad enter on some keyboards)
+	dc.w	$1B,kAC,MA
+	dc.w	$7F,kBack,MA
+	dc.w	$08,kBack,MA
+	dc.w	'(',kLParen,MA		; (Basic: RPN's swap and roll only)
+	dc.w	')',kRParen,MA
+	dc.w	'%',kPct,MF
+	dc.w	'%',kMod,MP
+	dc.w	'^',kPow,MS
+	dc.w	'!',kFact,MS
+	dc.w	'e',kEE,MS
+	dc.w	'E',kEE,MS
+	dc.w	'p',kPi,MS
+	dc.w	'n',kNeg,MA
+	dc.w	'_',kNeg,MA
+	dc.w	'c',kAC,MF
+	dc.w	'C',kAC,MF
+	dc.w	'&',kAnd,MP
+	dc.w	'|',kOr,MP
+	dc.w	'~',kOnes,MP
+	dc.w	'<',kShl1,MP
+	dc.w	'>',kShr1,MP
+	dc.w	'h',kHex,MP
+	dc.w	'o',kOct,MP
+	dc.w	0
+
+* ==================================================================
+* Data
+* ==================================================================
+* keys by style (stFunc, stDigit, stOp): fill byte and label ink.  In
+* 640 mode a byte is 4 pixels and the standard palette alternates
+* columns, so $66 = red/yellow = orange.  (Digits are drawn specially:
+* black with a white outline.)
+KeyFill	dc.w	$FFFF,$0000,$6666
+KeyInk	dc.w	0,1,1
+
+BaseW		dc.w	236
+ArrL		dc.w	0		; (scratch: RenderPop, FixBar)
+PopSel		dc.w	0		; the Mode menu's answer
+ArrR		dc.w	0
+ModeMenuH	dc.l	0
+ModeMenuTpl	dc.b	'>> Mode \N30000',13
+		dc.b	'==Basic\*11N30001',13
+		dc.b	'==Scientific\*22N30002',13
+		dc.b	'==Programmer\*33N30003',13
+		dc.b	'.'
+ModeMenuEnd
+ModeMenuTpl3	dc.b	'>> Mode \N30000',13
+		dc.b	'==Basic\*11N30001',13
+		dc.b	'==Scientific\*22N30002D',13
+		dc.b	'==Programmer\*33N30003',13
+		dc.b	'.'
+ModeMenuEnd3
+ModeMenuBuf	ds.b	ModeMenuEnd3-ModeMenuTpl3
+CurBtns		dc.w	BtnsBasic
+KeysOnly	dc.w	0
+ClickBtn	dc.w	0
+FlashT0		dc.w	0
+Flashing	dc.w	0		; PressedBtn is a typed key's highlight
+BitsValid	dc.w	0
+DispOK		dc.w	0		; the display shows LastSmall etc.
+DispN		dc.w	0		; DrawDisplay: digit limit it settled on
+DispClip	dc.w	0		; ...and 1 if the number didn't fit
+LastFlags	dc.w	0
+LastX		dc.w	0
+LastSmall	ds.b	ExprMax+2
+SavDyn		dc.w	0		; DrawDisplay: UseDyn, while it tries
+NoSep		dc.w	0		; ...and separators off (FormatX)
+IndFlags	dc.w	0		; DrawDisplay: Rad 1, M 2 (formatting
+					; uses the direct page's scratch)
+LastDisp	ds.b	FmtMax+2
+BitsFull	dc.w	0
+LastBits	ds.b	8
+ShowAll		dc.w	0
+Tight		dc.w	0
+RectA		dc.w	0,0,0,0
+SrcRect		dc.w	0,0,0,0
+PtA		dc.w	0,0
+BigRect		dc.w	0,0,CanRows,636	; (inside the canvas at any phase; PixMode)
+SmallBuf	ds.b	FmtMax+6
+
+* labels the code substitutes: atlas slots after layout.aii's
+NSpecial	EQU	5
+		dc.w	NLabels+0
+LblC		dc.b	'C',0
+		dc.w	NLabels+1
+LblDeg		dc.b	'Deg',0
+		dc.w	NLabels+2
+LblEnter	dc.b	'enter',0
+		dc.w	NLabels+3
+LblSwap		dc.b	'x<>y',0
+		dc.w	NLabels+4
+LblRoll		dc.b	'roll',0
+IndRad		dc.b	'Rad',0
+IndMem		dc.b	'M',0

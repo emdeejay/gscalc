@@ -1,0 +1,298 @@
+diff --git a/Docs/DebugProtocol.md b/Docs/DebugProtocol.md
+index 60aa38d3..6eb152aa 100644
+--- a/Docs/DebugProtocol.md
++++ b/Docs/DebugProtocol.md
+@@ -193,6 +193,7 @@ Rules:
+ | `BP_LIST` | 4 | 5 | `0x00000405` | main | `count` + records |
+ | `KEYEVENT` | 5 | 1 | `0x00000501` | protocol (`SDL_PushEvent`) | empty |
+ | `PASTE_TEXT` | 5 | 2 | `0x00000502` | main | empty |
++| `MOUSEEVENT` | 5 | 3 | `0x00000503` | protocol (`SDL_PushEvent`) | empty |
+ | `STATE_GET` | 6 | 1 | `0x00000601` | main | device-specific blob |
+ | `STATE_SET` | 6 | 2 | `0x00000602` | main | empty (or device ack) |
+ | `VIDEO_TEXT` | 7 | 1 | `0x00000701` | main | 20-byte header + linearized chars |
+@@ -615,6 +616,23 @@ Does **not** synthesize SDL key events (use `KEYEVENT` for Control-Reset, Open-A
+ 
+ UTF-8 multibyte is out of scope (same as UI paste). Typically ASCII.
+ 
++#### `MOUSEEVENT` — main 5, sub 3 (`0x00000503`)
++
++Inject one SDL mouse event (`SDL_PushEvent`, protocol thread), as `KEYEVENT` does for keys. Coordinates are **window** coordinates, as a real mouse reports them; the emulator maps them exactly as it maps the host mouse. On the IIgs under the Event Manager (GS/OS desktop), KeyGloo's mouse sync then walks the guest cursor to the matching screen point over the next frames, so clients should wait for the guest's cursor position before pressing a button.
++
++**Request payload** (16 bytes):
++
++| Offset | Size | Field | Description |
++|--------|------|-------|-------------|
++| 0 | 4 | `kind` | `0` = motion, `1` = button down, `2` = button up. |
++| 4 | 4 | `x` | `float32` window x. |
++| 8 | 4 | `y` | `float32` window y. |
++| 12 | 4 | `button` | SDL button number (`1` = left) for kinds 1 and 2; ignored for motion. |
++
++**Success reply:** empty. Motion also carries `xrel`/`yrel` relative to the previous injected position.
++
++**Bounds:** handshake required; payload exactly 16 bytes; `kind` > 2 or a button outside 1..5 → `E_BAD_LENGTH`; `SDL_PushEvent` failure → `E_INTERNAL`.
++
+ ### Devices (`main == 6`)
+ 
+ Generic device ops. Devices register in-process handlers via `computer_t::register_device_debug(device_id, …)`; the protocol server routes by `device_id` and does not interpret device blobs.
+diff --git a/Docs/gs2debug.md b/Docs/gs2debug.md
+index 4da19fdb..677f2a15 100644
+--- a/Docs/gs2debug.md
++++ b/Docs/gs2debug.md
+@@ -70,6 +70,8 @@ Import path: `clients/python/src` on `PYTHONPATH`, or `pip install -e clients/py
+ | `key_event(down, scancode, mod=0)` | One SDL key down/up |
+ | `key_down` / `key_up` | Same, for modifiers |
+ | `tap_key(scancode, mod=0, hold_s=0.02)` | Down, optional hold, then up |
++| `mouse_event(kind, x, y, button=1)` | One SDL mouse event in window coordinates (`0` move, `1` down, `2` up) |
++| `mouse_move` / `mouse_down` / `mouse_up` | Same, by kind |
+ | `type_text(text, delay_s=0.05, hold_s=0.02)` | ASCII US layout KEYEVENT taps; `\n` → Return; `hold_s` between down/up; `delay_s` after each char (**3×** after Return) |
+ | `paste_text(text)` | Fill IIe/IIgs paste buffer (`PASTE_TEXT`); one round-trip; guest paces drain. Prefer for long strings |
+ | `request(type, payload)` | Raw framed call; raises `ProtocolError` on ERROR |
+@@ -246,6 +248,7 @@ IIe-only soft-switch **status** reads (`$C01A` TEXT, `$C01D` HIRES, …) are inv
+ | `examples/test_load_mem.py` | `LOADMEM` binary file load (whole file, slice, raw domain, error paths) |
+ | `examples/test_video_text.py` | `VIDEO_TEXT` CURRENT + TEXT40/TEXT80 (IIe Enhanced `-p 3`) |
+ | `examples/test_media_mount.py` | `MOUNT` / `UNMOUNT` Disk II slot 6 unit 0 (IIe Enhanced `-p 3`) |
++| `examples/test_mouse_event.py` | `MOUSEEVENT` bounds; with `--desktop`, IIgs pointer follows it (GS/OS desktop up) |
+ 
+ All under `clients/python/`. Each file’s header has concrete Usage lines.
+ 
+diff --git a/clients/python/examples/test_mouse_event.py b/clients/python/examples/test_mouse_event.py
+new file mode 100644
+index 00000000..a703a2f8
+--- /dev/null
++++ b/clients/python/examples/test_mouse_event.py
+@@ -0,0 +1,88 @@
++#!/usr/bin/env python3
++"""Smoke MOUSEEVENT on a running emulator.
++
++  ./build/GSSquared --debug /tmp/gs2-mouse.sock -p 5 --no-quit-confirm
++  PYTHONPATH=clients/python/src python3 clients/python/examples/test_mouse_event.py /tmp/gs2-mouse.sock
++
++Checks the request bounds on any machine.  With --desktop, on a IIgs
++already at a GS/OS desktop (Event Manager running, SHR on), it also moves
++the pointer across the screen and checks that the Event Manager's cursor
++position ($E1/0190-0193 on ROM 03, the $E0 screen holes on ROM 01)
++follows it.
++"""
++
++from __future__ import annotations
++
++import struct
++import sys
++import time
++from pathlib import Path
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
++
++from gs2debug import MEM_MAIN, MOUSEEVENT, PLATFORM_APPLE_IIGS, Client, ProtocolError
++
++
++def expect_error(c: Client, payload: bytes, what: str) -> None:
++    try:
++        c.request(MOUSEEVENT, payload)
++    except ProtocolError as e:
++        print(f"  {what}: ERROR {e.code} ok")
++        return
++    raise AssertionError(f"{what}: accepted")
++
++
++def pointer(c: Client, rom03: bool) -> tuple[int, int]:
++    if rom03:
++        b = c.read_mem(MEM_MAIN, 0xE10190, 4)       # x lo, y lo, x hi, y hi
++        return b[0] | b[2] << 8, b[1] | b[3] << 8
++    x = c.read_mem(MEM_MAIN, 0xE0047C, 1)[0] | c.read_mem(MEM_MAIN, 0xE0057C, 1)[0] << 8
++    y = c.read_mem(MEM_MAIN, 0xE004FC, 1)[0] | c.read_mem(MEM_MAIN, 0xE005FC, 1)[0] << 8
++    return x, y
++
++
++def settle(c: Client, rom03: bool) -> tuple[int, int]:
++    last, same = None, 0
++    for _ in range(100):
++        time.sleep(0.03)
++        cur = pointer(c, rom03)
++        same = same + 1 if cur == last else 0
++        if same >= 10:
++            break
++        last = cur
++    return last
++
++
++def main() -> int:
++    args = [a for a in sys.argv[1:] if not a.startswith("--")]
++    sock = args[0] if args else "/tmp/gs2-mouse.sock"
++    with Client() as c:
++        c.connect(sock)
++        c.hello()
++
++        expect_error(c, b"\0" * 12, "short payload")
++        expect_error(c, struct.pack("<IffI", 3, 0, 0, 1), "kind 3")
++        expect_error(c, struct.pack("<IffI", 1, 0, 0, 0), "button 0")
++        expect_error(c, struct.pack("<IffI", 2, 0, 0, 6), "button 6")
++        c.mouse_move(10, 10)
++        print("  motion accepted")
++
++        if "--desktop" in sys.argv:
++            st = c.get_status()
++            assert st.platform_id >= PLATFORM_APPLE_IIGS, st
++            rom03 = st.platform_id != PLATFORM_APPLE_IIGS
++            c.mouse_move(200, 150)
++            a = settle(c, rom03)
++            c.mouse_move(400, 300)
++            b = settle(c, rom03)
++            print(f"  window (200,150) -> {a}, (400,300) -> {b}")
++            assert b[0] > a[0] and b[1] > a[1], (a, b)
++            c.mouse_down(400, 300)
++            c.mouse_up(400, 300)
++            print("  pointer follows MOUSEEVENT; click accepted")
++    print("ok")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/clients/python/src/gs2debug/__init__.py b/clients/python/src/gs2debug/__init__.py
+index 202db6e8..415ce0ce 100644
+--- a/clients/python/src/gs2debug/__init__.py
++++ b/clients/python/src/gs2debug/__init__.py
+@@ -57,6 +57,7 @@ from .types import (
+     GET_TRACE,
+     HELLO,
+     KEYEVENT,
++    MOUSEEVENT,
+     LOADMEM,
+     PASTE_TEXT,
+     MEM_ADBMICRO,
+@@ -171,6 +172,7 @@ __all__ = [
+     "BP_ENABLE",
+     "BP_LIST",
+     "KEYEVENT",
++    "MOUSEEVENT",
+     "PASTE_TEXT",
+     "VIDEO_TEXT",
+     "VIDEO_PAGE_CURRENT",
+diff --git a/clients/python/src/gs2debug/client.py b/clients/python/src/gs2debug/client.py
+index 83bf1bcb..972e5126 100644
+--- a/clients/python/src/gs2debug/client.py
++++ b/clients/python/src/gs2debug/client.py
+@@ -40,6 +40,7 @@ from .types import (
+     GET_TRACE,
+     HELLO,
+     KEYEVENT,
++    MOUSEEVENT,
+     LOADMEM,
+     PASTE_TEXT,
+     PAUSE,
+@@ -640,6 +641,25 @@ class Client:
+     def key_up(self, scancode: int, mod: int = 0) -> None:
+         self.key_event(False, scancode, mod)
+ 
++    def mouse_event(self, kind: int, x: float, y: float, button: int = 1) -> None:
++        """Send MOUSEEVENT: kind 0 = move to window (x, y), 1 = button down,
++        2 = button up (SDL button number, 1 = left)."""
++        if not self._handshaked:
++            raise RuntimeError("hello() required before mouse_event()")
++        payload = struct.pack("<IffI", kind, float(x), float(y), button)
++        reply = self.request(MOUSEEVENT, payload)
++        if reply:
++            raise ProtocolError(0, f"MOUSEEVENT reply not empty ({len(reply)} bytes)")
++
++    def mouse_move(self, x: float, y: float) -> None:
++        self.mouse_event(0, x, y)
++
++    def mouse_down(self, x: float, y: float, button: int = 1) -> None:
++        self.mouse_event(1, x, y, button)
++
++    def mouse_up(self, x: float, y: float, button: int = 1) -> None:
++        self.mouse_event(2, x, y, button)
++
+     def tap_key(self, scancode: int, mod: int = 0, *, hold_s: float = 0.02) -> None:
+         """Send keydown then keyup with the same scancode/mod."""
+         self.key_down(scancode, mod)
+diff --git a/clients/python/src/gs2debug/types.py b/clients/python/src/gs2debug/types.py
+index f2384ec1..dec0e098 100644
+--- a/clients/python/src/gs2debug/types.py
++++ b/clients/python/src/gs2debug/types.py
+@@ -26,6 +26,7 @@ BP_ENABLE = 0x00000404
+ BP_LIST = 0x00000405
+ KEYEVENT = 0x00000501
+ PASTE_TEXT = 0x00000502
++MOUSEEVENT = 0x00000503
+ STATE_GET = 0x00000601
+ STATE_SET = 0x00000602
+ VIDEO_TEXT = 0x00000701
+diff --git a/src/debugger/DebugProtocolServer.cpp b/src/debugger/DebugProtocolServer.cpp
+index 981fbaa2..09842a5a 100644
+--- a/src/debugger/DebugProtocolServer.cpp
++++ b/src/debugger/DebugProtocolServer.cpp
+@@ -77,6 +77,7 @@ constexpr uint32_t kTypeBpEnable  = 0x00000404;
+ constexpr uint32_t kTypeBpList    = 0x00000405;
+ constexpr uint32_t kTypeKeyEvent  = 0x00000501;
+ constexpr uint32_t kTypePasteText = 0x00000502;
++constexpr uint32_t kTypeMouseEvent = 0x00000503;
+ constexpr uint32_t kTypeVideoText = 0x00000701;
+ constexpr uint32_t kTypeMount     = 0x00000801;
+ constexpr uint32_t kTypeUnmount   = 0x00000802;
+@@ -2461,6 +2462,50 @@ next_request:
+             REPLY_OK(kTypeKeyEvent, hdr.seq, nullptr, 0);
+             break;
+         }
++        case kTypeMouseEvent: {
++            if (hdr.length != 16) {
++                REJECT(client_fd, hdr.seq, kEBadLength, "MOUSEEVENT requires 16-byte payload");
++            }
++            uint32_t kind = 0, button = 0;
++            float x = 0.0f, y = 0.0f;
++            std::memcpy(&kind, payload.data() + 0, 4);
++            std::memcpy(&x, payload.data() + 4, 4);
++            std::memcpy(&y, payload.data() + 8, 4);
++            std::memcpy(&button, payload.data() + 12, 4);
++            if (kind > 2) {
++                REJECT(client_fd, hdr.seq, kEBadLength, "MOUSEEVENT kind must be 0, 1 or 2");
++            }
++            if (kind != 0 && (button < 1 || button > 5)) {
++                REJECT(client_fd, hdr.seq, kEBadLength, "MOUSEEVENT button must be 1..5");
++            }
++
++            // Window coordinates, as a real mouse reports them.  Relative
++            // motion is taken from the last injected position, so paths that
++            // read xrel/yrel (mouse cards, captured ADB) see the same move.
++            SDL_Event ev{};
++            if (kind == 0) {
++                ev.type = SDL_EVENT_MOUSE_MOTION;
++                ev.motion.x = x;
++                ev.motion.y = y;
++                ev.motion.xrel = x - mouse_x_;
++                ev.motion.yrel = y - mouse_y_;
++            } else {
++                ev.type = kind == 1 ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
++                ev.button.button = static_cast<Uint8>(button);
++                ev.button.down = (kind == 1);
++                ev.button.clicks = 1;
++                ev.button.x = x;
++                ev.button.y = y;
++            }
++            mouse_x_ = x;
++            mouse_y_ = y;
++
++            if (!SDL_PushEvent(&ev)) {
++                REJECT(client_fd, hdr.seq, kEInternal, "SDL_PushEvent failed");
++            }
++            REPLY_OK(kTypeMouseEvent, hdr.seq, nullptr, 0);
++            break;
++        }
+         case kTypePasteText: {
+             std::vector<uint8_t> reply;
+             uint32_t err = 0;
+diff --git a/src/debugger/DebugProtocolServer.hpp b/src/debugger/DebugProtocolServer.hpp
+index 90932929..16d695ac 100644
+--- a/src/debugger/DebugProtocolServer.hpp
++++ b/src/debugger/DebugProtocolServer.hpp
+@@ -97,6 +97,9 @@ private:
+     bool bridge_pending_{false};
+     bool bridge_done_{false};
+     uint32_t bridge_type_{0};
++    // Last MOUSEEVENT position (protocol thread), for motion xrel/yrel.
++    float mouse_x_{0.0f};
++    float mouse_y_{0.0f};
+     uint32_t bridge_seq_{0};
+     uint32_t bridge_arg0_{0};
+     uint32_t bridge_arg1_{0};

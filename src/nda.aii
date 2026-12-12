@@ -1,0 +1,662 @@
+*	nda.aii -- Desk Manager entry points, memory, SANE start-up,
+*	window management and event dispatch.
+
+* ==================================================================
+* DAOpen: create (or re-show) our window.  Returns WindowPtr on the
+* stack (the long above our return address).
+* ==================================================================
+DAOpen
+	phb
+	phk
+	plb
+	phd
+	lda	WinPtr
+	ora	WinPtr+2
+	bne	@ret			; already open: hand it back
+	jsr	AllocDP			; our direct page + SANE's
+	bcs	@ret
+	lda	MyDP
+	tcd
+	jsr	StartSANE
+	bcc	@sane
+	pla				; (the caller's direct page, before
+	pha				; ours goes)
+	tcd
+	jsr	FreeDP
+	bra	@ret
+@sane	FGETENV				; the host's SANE settings, kept
+	phx
+	pea	0			; ours (InitConsts, the first draw)
+	FSETENV
+	lda	Inited
+	bne	@inited
+	jsr	ResetAll		; first open ever: clear the calculator
+	inc	Inited
+@inited	jsr	PixMode			; 640 or 320 mode, for this open
+	lda	Is320			; 320 mode has no Scientific
+	beq	@open
+	lda	Mode
+	cmp	#mSci
+	bne	@open
+	lda	#mBasic
+	jsr	SwitchMode		; (no window yet: nothing drawn)
+@open	jsr	OpenWindow
+	FSETENV				; (the host's back)
+@ret	lda	WinPtr			; result (0 if we failed)
+	sta	7,s
+	lda	WinPtr+2
+	sta	9,s
+	pld
+	plb
+	rtl
+
+* ==================================================================
+* DAClose: close our window.  State (value, memory, mode, tape) is
+* kept, so the next open shows the calculator as it was left.
+* ==================================================================
+DAClose
+	phb
+	phk
+	plb
+	lda	WinPtr
+	ora	WinPtr+2
+	beq	@out
+	lda	WinPtr+2
+	pha
+	lda	WinPtr
+	pha
+	_CloseWindow
+	stz	WinPtr
+	stz	WinPtr+2
+	jsr	KillModeMenu
+	phd
+	lda	MyDP
+	tcd
+	jsr	CanvasClose
+	pld
+@out	plb
+	rtl
+
+* ==================================================================
+* DAInit: A = 0 at DeskShutDown, nonzero at DeskStartUp.
+* ==================================================================
+DAInit
+	phb
+	phk
+	plb
+	cmp	#0
+	bne	@out			; start-up: nothing to do yet
+	lda	WinPtr			; shutdown: window must be gone
+	ora	WinPtr+2
+	beq	@noWin
+	jsl	DAClose
+@noWin	jsr	StopSANE
+	jsr	FreeDP
+@out	plb
+	rtl
+
+* ==================================================================
+* DAAction: A = action code, Y:X = data (event record pointer for
+* eventAction).  Returns a result word in A.
+* ==================================================================
+DAAction
+	phb
+	phk
+	plb
+	phd
+	pha
+	lda	MyDP
+	bne	@haveDP
+	pla
+	pld
+	plb
+	lda	#0
+	rtl
+@haveDP	tcd
+	stx	<dpEvent
+	sty	<dpEvent+2
+	stz	<dpResult
+	lda	SaneUp			; (every action, run too: a run can
+	beq	@plain			; redraw, and drawing formats numbers)
+	FGETENV				; the host's SANE settings, kept
+	phx
+	pea	0			; ours: round to nearest, extended
+	FSETENV				; precision, no halts
+	lda	3,s			; the action code
+	jsr	Dispatch
+	FSETENV				; (the host's back)
+	bra	@done
+@plain	lda	1,s
+	jsr	Dispatch
+@done	pla
+	lda	<dpResult
+	pld
+	plb
+	rtl
+
+Dispatch
+	cmp	#actClear+1
+	bcs	@x
+	asl	a
+	tax
+	jmp	(ActTable,x)
+@x	rts
+
+ActTable
+	dc.w	ActNone			; 0
+	dc.w	DoEvent			; 1 eventAction
+	dc.w	DoRun			; 2 runAction
+	dc.w	ActNone			; 3 cursorAction
+	dc.w	ActNone			; 4
+	dc.w	ActNone			; 5 undo
+	dc.w	DoCut			; 6 cut   (= copy; the display isn't editable)
+	dc.w	DoCopy			; 7 copy
+	dc.w	DoPaste			; 8 paste
+	dc.w	DoClearAct		; 9 clear
+ActNone	rts
+
+* DoRun: release a typed key's highlight once it has shown FlashT
+* ticks.  Otherwise, once nothing has happened for IdleT ticks, draw
+* another mode's canvas ahead of time (one a run), so that switching to
+* it only has to copy it.
+DoRun	pha
+	pha
+	_TickCount
+	pla
+	plx
+	ldx	Flashing
+	beq	@idle
+	sec
+	sbc	FlashT0
+	cmp	#FlashT
+	bcc	@out
+	stz	Flashing
+	stz	PressedBtn
+@rel	jmp	RefreshKeys
+@idle	sec
+	sbc	LastAct
+	cmp	#IdleT
+	bcc	@out
+	lda	WinPtr
+	ora	WinPtr+2
+	beq	@out
+	lda	CanHnd
+	ora	CanHnd+2
+	beq	@out
+	ldx	#0			; a mode whose canvas isn't drawn
+@m	cpx	Mode
+	beq	@nx
+	lda	Is320			; (320 mode has no Scientific)
+	beq	@any
+	cpx	#mSci
+	beq	@nx
+@any	txa
+	asl	a
+	tay
+	lda	CanValM,y
+	bne	@nx
+	txa
+	jmp	PreRender
+@nx	inx
+	cpx	#3
+	bcc	@m
+@out	rts
+
+* PreRender: draw mode A's canvas without showing it.
+PreRender
+	inc	PreBusy			; (Mode and the window size aren't the
+	ldx	Mode			; shown ones for a while: the tests wait)
+	stx	PreMode
+	sta	Mode
+	ldx	#FmtMax			; the display text is shared: drawing
+@sv	lda	DispStr,x		; another mode rewrites it in that
+	sta	PreDisp,x		; mode's format, so keep the real one
+	dex
+	dex
+	bpl	@sv
+	ldx	#ExprMax		; (...and what the display last drew,
+@sv2	lda	LastSmall,x		; which the tests read)
+	sta	PreSmall,x
+	dex
+	dex
+	bpl	@sv2
+	lda	DispN
+	sta	PreN
+	lda	DispClip
+	sta	PreN+2
+	jsr	ToCanvas
+	jsr	ModeGeometry		; (its canvas, its size)
+	jsr	CheckPhase
+	jsr	RenderAll
+	stz	DirtyN			; (not for the window)
+	lda	PreMode
+	sta	Mode
+	ldx	#FmtMax
+@rs	lda	PreDisp,x
+	sta	DispStr,x
+	dex
+	dex
+	bpl	@rs
+	ldx	#ExprMax
+@rs2	lda	PreSmall,x
+	sta	LastSmall,x
+	dex
+	dex
+	bpl	@rs2
+	lda	PreN
+	sta	DispN
+	lda	PreN+2
+	sta	DispClip
+	jsr	ModeGeometry		; back to the one shown
+	jsr	CheckPhase
+	lda	CanSaved+2
+	pha
+	lda	CanSaved
+	pha
+	_SetPort
+	stz	PreBusy
+	rts
+
+PreBusy	dc.w	0
+PreN	dc.w	0,0			; DispN, DispClip
+PreSmall ds.b	ExprMax+2
+PreMode	dc.w	0
+PreDisp	ds.b	FmtMax+2
+LastAct	dc.w	0			; tick of the last event
+
+DoCut
+DoCopy	jsr	CopyDisplay
+	inc	EvDone			; (harness sync, as for keys)
+	lda	#1
+	sta	<dpResult
+	rts
+DoPaste	jsr	PasteNumber
+	inc	EvDone
+	lda	#1
+	sta	<dpResult
+	rts
+DoClearAct
+	lda	#kAC
+	jsr	DoKeyAction
+	lda	#1
+	sta	<dpResult
+	rts
+
+* ------------------------------------------------------------------
+* DoEvent: copy the event into our task record, let TaskMasterDA do
+* the window-manager work, then handle content clicks and keys.
+* ------------------------------------------------------------------
+DoEvent
+	pha				; (DoRun waits for a quiet moment)
+	pha
+	_TickCount
+	pla
+	sta	LastAct
+	pla
+	ldy	#evModifiers
+@copy	lda	[dpEvent],y
+	sta	TaskRec,y
+	dey
+	dey
+	bpl	@copy
+	lda	#$FFFF&(~$0021)		; everything but menu-key / sys-click
+	sta	TaskRec+evTaskMask
+	lda	#$0000			; no tmContentControls etc.
+	sta	TaskRec+evTaskMask+2
+	pha
+	pea	$FFFF
+	PushPtr	TaskRec
+	_TaskMasterDA
+	pla
+	cmp	#wInContent
+	beq	@click
+	lda	TaskRec+evWhat
+	cmp	#keyDownEvt
+	beq	@key
+	cmp	#autoKeyEvt
+	beq	@key
+	rts
+@click	jsr	SavePort
+	jsr	HandleClick
+	jsr	RestorePort
+	inc	EvDone
+	lda	#1
+	sta	<dpResult
+	rts
+@key	jsr	SavePort
+	jsr	HandleKey
+	lda	#0
+	rol	a
+	eor	#1			; handled -> 1
+	sta	<dpResult
+	jsr	RestorePort
+	inc	EvDone
+	rts
+
+* ------------------------------------------------------------------
+* SavePort / RestorePort: bracket any drawing done outside an update.
+* ------------------------------------------------------------------
+SavePort
+	pha
+	pha
+	_GetPort
+	pla
+	sta	<dpSavePort
+	pla
+	sta	<dpSavePort+2
+	lda	WinPtr+2
+	pha
+	lda	WinPtr
+	pha
+	_SetPort
+	rts
+
+RestorePort
+	PushLongDP	dpSavePort
+	_SetPort
+	rts
+
+* ==================================================================
+* Memory: one bank-0 handle, two pages: [MyDP] ours, [MyDP+$100] SANE.
+* ==================================================================
+AllocDP
+	lda	MyDP
+	beq	@need
+	clc
+	rts
+@need	pha				; FindHandle(our own code) -> handle
+	pha
+	PushPtr	DAOpen
+	_FindHandle
+	phd				; owner ID lives at [handle]+6
+	tsc
+	tcd
+	ldy	#6
+	lda	[3],y
+	pld
+	sta	MyID
+	pla
+	pla
+	pha				; NewHandle($200, MyID, $C015, 0)
+	pha
+	pea	0
+	pea	$0200
+	lda	MyID
+	pha
+	pea	$C015			; locked, fixed, page-aligned, no-cross, bank 0
+	pea	0
+	pea	0
+	_NewHandle
+	bcc	@ok
+	pla
+	pla
+	sec
+	rts
+@ok	pla
+	sta	DPHandle
+	pla
+	sta	DPHandle+2
+	jsr	DerefDP
+	phd				; zero both pages: SANE takes its
+	lda	MyDP			; environment (halt enables!) from its page
+	tcd
+	ldx	#$01FE
+@z	stz	<0,x
+	dex
+	dex
+	bpl	@z
+	pld
+	clc
+	rts
+
+DerefDP					; MyDP = low word of *DPHandle
+	lda	DPHandle+2
+	pha
+	lda	DPHandle
+	pha
+	phd
+	tsc
+	tcd
+	lda	[3]
+	pld
+	sta	MyDP
+	clc
+	adc	#$0100
+	sta	SaneDP
+	pla
+	pla
+	rts
+
+FreeDP
+	lda	DPHandle
+	ora	DPHandle+2
+	beq	@out
+	lda	DPHandle+2
+	pha
+	lda	DPHandle
+	pha
+	_DisposeHandle
+	stz	DPHandle
+	stz	DPHandle+2
+	stz	MyDP
+@out	rts
+
+* ==================================================================
+* SANE: start it if nobody has; remember that we did.
+* ==================================================================
+StartSANE
+	pha
+	_SANEStatus
+	pla
+	bcs	@load			; not even loaded
+	cmp	#0
+	bne	@ok			; already active
+@load	pea	SaneTool
+	pea	$0000
+	_LoadOneTool
+	bcs	@fail
+	lda	SaneDP
+	pha
+	_SANEStartUp
+	bcc	@up
+	pea	SaneTool		; (loaded for nothing)
+	_UnloadOneTool
+	bra	@fail
+@up	lda	#1
+	sta	WeStartedSANE
+@ok	lda	#1			; (FGETENV/FSETENV are safe now)
+	sta	SaneUp
+	clc
+	rts
+@fail	sec
+	rts
+
+StopSANE
+	stz	SaneUp
+	lda	WeStartedSANE
+	beq	@out
+	_SANEShutDown
+	pea	SaneTool
+	_UnloadOneTool
+	stz	WeStartedSANE
+@out	rts
+
+* ==================================================================
+* OpenWindow: size for the current mode, create, mark as system window.
+* ==================================================================
+OpenWindow
+	jsr	CanvasOpen		; offscreen canvas first: no memory, no window
+	bcc	@mem
+	rts
+@mem	jsr	FixBar			; space the mode bars by real label widths
+	jsr	ModeGeometry		; -> WinW/WinH for the current mode
+	lda	#fTitle+fClose+fMove+fVis
+	sta	WinParams+2
+	lda	#WinTitle		; (320 mode: no padding, or it won't fit)
+	bit	Is320
+	bpl	@t
+	lda	#WinTitle3
+@t	sta	WinParams+4
+	lda	WinW			; (on screen: halved in 320 mode)
+	jsr	QX
+	sta	WinPW
+	clc				; on the screen (as ResizeWindow
+	adc	WinLeft			; keeps it): the last place may not
+	clc				; fit this mode's size
+	adc	#4
+	cmp	ScrW
+	bcc	@hOK
+	beq	@hOK
+	lda	ScrW
+	sec
+	sbc	#4
+	sbc	WinPW
+	sta	WinLeft
+@hOK	lda	WinTop
+	clc
+	adc	WinH
+	cmp	#199
+	bcc	@vOK
+	lda	#198
+	sec
+	sbc	WinH
+	sta	WinTop
+@vOK	lda	WinTop
+	sta	WParPos
+	clc
+	adc	WinH
+	sta	WParPos+4
+	lda	WinLeft
+	sta	WParPos+2
+	clc
+	adc	WinPW
+	sta	WParPos+6
+	pha
+	pha
+	PushPtr	WinParams
+	_NewWindow
+	pla
+	sta	WinPtr
+	pla
+	sta	WinPtr+2
+	bcs	@fail
+	lda	WinPtr+2
+	pha
+	lda	WinPtr
+	pha
+	_SetSysWindow
+	jmp	MakeModeMenu
+@fail	stz	WinPtr
+	stz	WinPtr+2
+	jmp	CanvasClose
+
+* ResizeWindow: after a mode/tape change, resize and redraw everything.
+ResizeWindow
+	lda	WinPtr
+	ora	WinPtr+2
+	bne	@go
+	rts
+@go	jsr	ModeGeometry
+	lda	WinW			; (on screen: halved in 320 mode)
+	jsr	QX
+	sta	WinPW
+	pha
+	lda	WinH
+	pha
+	lda	WinPtr+2
+	pha
+	lda	WinPtr
+	pha
+	_SizeWindow
+@sized	stz	PtA			; keep it on the screen
+	stz	PtA+2
+	PushPtr	PtA
+	_LocalToGlobal
+	lda	PtA+2
+	sta	<dpX
+	clc
+	adc	WinPW
+	sta	<dpTmp
+	lda	ScrW			; right edge past ScrW-4?
+	sec
+	sbc	#4
+	cmp	<dpTmp
+	bcs	@hOK
+	sec
+	sbc	WinPW
+	sta	<dpX
+@hOK	lda	PtA
+	sta	<dpY
+	clc
+	adc	WinH
+	cmp	#199
+	bcc	@vOK
+	lda	#198
+	sec
+	sbc	WinH
+	sta	<dpY
+@vOK	lda	<dpX
+	cmp	PtA+2
+	bne	@move
+	lda	<dpY
+	cmp	PtA
+	beq	@draw
+@move	lda	<dpX
+	pha
+	lda	<dpY
+	pha
+	lda	WinPtr+2
+	pha
+	lda	WinPtr
+	pha
+	_MoveWindow
+@draw	lda	#1
+	sta	ShowAll
+	jsr	Refresh			; draw it all now, then cancel the
+	PushPtr	BigRect			; update the resize queued (it would
+	_ValidRect			; only draw the same thing again)
+	rts
+
+* ==================================================================
+* Data
+* ==================================================================
+MyDP		dc.w	0
+SaneDP		dc.w	0
+MyID		dc.w	0
+DPHandle	dc.l	0
+WeStartedSANE	dc.w	0
+SaneUp		dc.w	0
+Inited		dc.w	0
+WinPtr		dc.l	0
+WinTop		dc.w	28
+WinLeft		dc.w	24
+WinW		dc.w	240		; (logical: 640-mode pixels)
+WinPW		dc.w	120		; ...on screen
+WinH		dc.w	140
+
+WinTitle	dc.b	12,' Calculator '
+WinTitle3	dc.b	10,'Calculator'
+
+WinParams
+	dc.w	WinParamsEnd-WinParams	; paramLength
+	dc.w	0			; wFrameBits (set at open)
+	dc.l	WinTitle		; wTitle
+	dc.l	0			; wRefCon
+	dc.w	0,0,0,0			; wZoom
+	dc.l	0			; wColor (default frame colours)
+	dc.w	0,0			; wYOrigin, wXOrigin
+	dc.w	0,0			; wDataH, wDataW
+	dc.w	0,0			; wMaxH, wMaxW
+	dc.w	0,0			; wScrollVer, wScrollHor
+	dc.w	0,0			; wPageVer, wPageHor
+	dc.l	0			; wInfoRefCon
+	dc.w	0			; wInfoHeight
+	dc.l	0			; wFrameDefProc
+	dc.l	0			; wInfoDefProc
+	dc.l	DrawContent		; wContDefProc
+WParPos	dc.w	0,0,0,0			; wPosition (content rect, global)
+	dc.l	$FFFFFFFF		; wPlane: frontmost
+	dc.l	0			; wStorage: let the WM allocate
+WinParamsEnd
+
+TaskRec	ds.b	46			; EventRecord + TaskMaster fields

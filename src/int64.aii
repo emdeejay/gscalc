@@ -1,0 +1,544 @@
+*	int64.aii -- 64-bit two's-complement integer arithmetic for
+*	Programmer mode.  Operands live in direct page: dpA (the
+*	accumulator), dpB (the second operand), dpC/dpD scratch.
+*	All little-endian, four words each.
+
+XToA					; dpA = XReg (low 8 bytes)
+	lda	XReg
+	sta	<dpA
+	lda	XReg+2
+	sta	<dpA+2
+	lda	XReg+4
+	sta	<dpA+4
+	lda	XReg+6
+	sta	<dpA+6
+	rts
+
+AToX					; XReg = dpA
+	lda	<dpA
+	sta	XReg
+	lda	<dpA+2
+	sta	XReg+2
+	lda	<dpA+4
+	sta	XReg+4
+	lda	<dpA+6
+	sta	XReg+6
+	stz	XReg+8
+	rts
+
+OpAToA					; dpA = OpA, dpB = OpB
+	ldx	#6
+@l	lda	OpA,x
+	sta	<dpA,x
+	lda	OpB,x
+	sta	<dpB,x
+	dex
+	dex
+	bpl	@l
+	rts
+
+AToOpA
+	ldx	#6
+@l	lda	<dpA,x
+	sta	OpA,x
+	dex
+	dex
+	bpl	@l
+	stz	OpA+8
+	rts
+
+I64Add					; A += B
+	clc
+	lda	<dpA
+	adc	<dpB
+	sta	<dpA
+	lda	<dpA+2
+	adc	<dpB+2
+	sta	<dpA+2
+	lda	<dpA+4
+	adc	<dpB+4
+	sta	<dpA+4
+	lda	<dpA+6
+	adc	<dpB+6
+	sta	<dpA+6
+	rts
+
+I64Sub					; A -= B
+	sec
+	lda	<dpA
+	sbc	<dpB
+	sta	<dpA
+	lda	<dpA+2
+	sbc	<dpB+2
+	sta	<dpA+2
+	lda	<dpA+4
+	sbc	<dpB+4
+	sta	<dpA+4
+	lda	<dpA+6
+	sbc	<dpB+6
+	sta	<dpA+6
+	rts
+
+I64Neg					; A = -A
+	lda	<dpA
+	eor	#$FFFF
+	sta	<dpA
+	lda	<dpA+2
+	eor	#$FFFF
+	sta	<dpA+2
+	lda	<dpA+4
+	eor	#$FFFF
+	sta	<dpA+4
+	lda	<dpA+6
+	eor	#$FFFF
+	sta	<dpA+6
+I64Inc	inc	<dpA
+	bne	@out
+	inc	<dpA+2
+	bne	@out
+	inc	<dpA+4
+	bne	@out
+	inc	<dpA+6
+@out	rts
+
+I64NegB					; B = -B
+	ldx	#6
+@l	lda	<dpB,x
+	eor	#$FFFF
+	sta	<dpB,x
+	dex
+	dex
+	bpl	@l
+	inc	<dpB
+	bne	@out
+	inc	<dpB+2
+	bne	@out
+	inc	<dpB+4
+	bne	@out
+	inc	<dpB+6
+@out	rts
+
+I64Not					; A = ~A
+	ldx	#6
+@l	lda	<dpA,x
+	eor	#$FFFF
+	sta	<dpA,x
+	dex
+	dex
+	bpl	@l
+	rts
+
+I64And	ldx	#6
+@l	lda	<dpA,x
+	and	<dpB,x
+	sta	<dpA,x
+	dex
+	dex
+	bpl	@l
+	rts
+
+I64Or	ldx	#6
+@l	lda	<dpA,x
+	ora	<dpB,x
+	sta	<dpA,x
+	dex
+	dex
+	bpl	@l
+	rts
+
+I64Xor	ldx	#6
+@l	lda	<dpA,x
+	eor	<dpB,x
+	sta	<dpA,x
+	dex
+	dex
+	bpl	@l
+	rts
+
+I64Shl1					; A <<= 1, C = bit shifted out
+	asl	<dpA
+	rol	<dpA+2
+	rol	<dpA+4
+	rol	<dpA+6
+	rts
+
+I64Shr1					; A >>= 1 (logical), C = bit out
+	lsr	<dpA+6
+	ror	<dpA+4
+	ror	<dpA+2
+	ror	<dpA
+	rts
+
+I64Rol					; rotate left through bit 63
+	lda	<dpA+6
+	asl	a			; C = bit 63
+	rol	<dpA
+	rol	<dpA+2
+	rol	<dpA+4
+	rol	<dpA+6
+	rts
+
+I64Ror
+	lda	<dpA
+	lsr	a			; C = bit 0
+	ror	<dpA+6
+	ror	<dpA+4
+	ror	<dpA+2
+	ror	<dpA
+	rts
+
+I64IsZeroB				; Z set if B == 0
+	lda	<dpB
+	ora	<dpB+2
+	ora	<dpB+4
+	ora	<dpB+6
+	rts
+
+* Shift count from B (0..63; anything bigger clears A).  -> X
+ShiftCount
+	lda	<dpB+2
+	ora	<dpB+4
+	ora	<dpB+6
+	bne	@big
+	lda	<dpB
+	cmp	#64
+	bcs	@big
+	tax
+	rts
+@big	ldx	#64
+	rts
+
+I64ShlB	jsr	ShiftCount
+@l	dex
+	bmi	@out
+	jsr	I64Shl1
+	bra	@l
+@out	rts
+
+I64ShrB	jsr	ShiftCount
+@l	dex
+	bmi	@out
+	jsr	I64Shr1
+	bra	@l
+@out	rts
+
+I64BSwap				; reverse the 8 bytes of A
+	lda	<dpA
+	xba
+	tax
+	lda	<dpA+6
+	xba
+	sta	<dpA
+	stx	<dpA+6
+	lda	<dpA+2
+	xba
+	tax
+	lda	<dpA+4
+	xba
+	sta	<dpA+2
+	stx	<dpA+4
+	rts
+
+I64WSwap				; reverse the 4 words of A
+	lda	<dpA
+	ldx	<dpA+6
+	sta	<dpA+6
+	stx	<dpA
+	lda	<dpA+2
+	ldx	<dpA+4
+	sta	<dpA+4
+	stx	<dpA+2
+	rts
+
+* A = A * B (low 64 bits).  Shift-and-add over B's 64 bits.
+I64Mul
+	ldx	#6
+@cp	lda	<dpA,x			; C = multiplicand, D = product
+	sta	<dpC,x
+	stz	<dpD,x
+	dex
+	dex
+	bpl	@cp
+	lda	#64
+	sta	<dpCnt
+@loop	lsr	<dpB+6
+	ror	<dpB+4
+	ror	<dpB+2
+	ror	<dpB
+	bcc	@skip
+	clc
+	lda	<dpD
+	adc	<dpC
+	sta	<dpD
+	lda	<dpD+2
+	adc	<dpC+2
+	sta	<dpD+2
+	lda	<dpD+4
+	adc	<dpC+4
+	sta	<dpD+4
+	lda	<dpD+6
+	adc	<dpC+6
+	sta	<dpD+6
+@skip	asl	<dpC
+	rol	<dpC+2
+	rol	<dpC+4
+	rol	<dpC+6
+	dec	<dpCnt
+	bne	@loop
+	ldx	#6
+@out	lda	<dpD,x
+	sta	<dpA,x
+	dex
+	dex
+	bpl	@out
+	rts
+
+* Unsigned A / B -> quotient in A, remainder in C.  B must be nonzero.
+I64DivU
+	ldx	#6
+@z	stz	<dpC,x
+	dex
+	dex
+	bpl	@z
+	lda	#64
+	sta	<dpCnt
+@loop	asl	<dpA			; shift A's top bit into C
+	rol	<dpA+2
+	rol	<dpA+4
+	rol	<dpA+6
+	rol	<dpC
+	rol	<dpC+2
+	rol	<dpC+4
+	rol	<dpC+6
+	sec				; C >= B ?
+	lda	<dpC
+	sbc	<dpB
+	sta	<dpD
+	lda	<dpC+2
+	sbc	<dpB+2
+	sta	<dpD+2
+	lda	<dpC+4
+	sbc	<dpB+4
+	sta	<dpD+4
+	lda	<dpC+6
+	sbc	<dpB+6
+	bcc	@no
+	sta	<dpC+6
+	lda	<dpD
+	sta	<dpC
+	lda	<dpD+2
+	sta	<dpC+2
+	lda	<dpD+4
+	sta	<dpC+4
+	inc	<dpA			; quotient bit (bit 0 is clear after asl)
+@no	dec	<dpCnt
+	bne	@loop
+	rts
+
+* Signed A / B: quotient in A, remainder in C (sign of the dividend).
+* C flag set on divide by zero.
+I64DivS
+	jsr	I64IsZeroB
+	bne	@ok
+	sec
+	rts
+@ok	stz	<dpSign			; bit0: quotient negative, bit1: rem neg
+	lda	<dpA+6
+	bpl	@a
+	jsr	I64Neg
+	lda	#3
+	sta	<dpSign
+@a	lda	<dpB+6
+	bpl	@b
+	jsr	I64NegB
+	lda	<dpSign
+	eor	#1
+	sta	<dpSign
+@b	jsr	I64DivU
+	lda	<dpSign
+	and	#1
+	beq	@q
+	jsr	I64Neg
+@q	lda	<dpSign
+	and	#2
+	beq	@r
+	ldx	#6			; negate C
+@n	lda	<dpC,x
+	eor	#$FFFF
+	sta	<dpC,x
+	dex
+	dex
+	bpl	@n
+	inc	<dpC
+	bne	@r
+	inc	<dpC+2
+	bne	@r
+	inc	<dpC+4
+	bne	@r
+	inc	<dpC+6
+@r	clc
+	rts
+
+* A = A / small (A reg, 1..65535) unsigned; remainder returned in A.
+I64DivSmall
+	sta	<dpTmp5
+	stz	<dpTmp4			; remainder
+	ldx	#64
+@loop	asl	<dpA
+	rol	<dpA+2
+	rol	<dpA+4
+	rol	<dpA+6
+	rol	<dpTmp4
+	bcs	@sub			; remainder overflowed 16 bits
+	lda	<dpTmp4
+	cmp	<dpTmp5
+	bcc	@no
+@sub	lda	<dpTmp4
+	sec
+	sbc	<dpTmp5
+	sta	<dpTmp4
+	inc	<dpA
+@no	dex
+	bne	@loop
+	lda	<dpTmp4
+	rts
+
+* A = A * base + digit, unsigned.  A reg = base (<= 16), X = digit.
+* Carry set (A unchanged) if the result needs more than 64 bits.
+I64MulAdd
+	sta	<dpTmp5
+	stx	<dpTmp4
+	ldx	#6
+@cp	lda	<dpA,x			; C = A (with a 5th word), D = 0
+	sta	<dpC,x
+	stz	<dpD,x
+	dex
+	dex
+	bpl	@cp
+	stz	<dpTmp3			; C's 5th word
+	stz	<dpTmp2			; D's 5th word
+@loop	lsr	<dpTmp5
+	bcc	@skip
+	clc
+	lda	<dpD
+	adc	<dpC
+	sta	<dpD
+	lda	<dpD+2
+	adc	<dpC+2
+	sta	<dpD+2
+	lda	<dpD+4
+	adc	<dpC+4
+	sta	<dpD+4
+	lda	<dpD+6
+	adc	<dpC+6
+	sta	<dpD+6
+	lda	<dpTmp2
+	adc	<dpTmp3
+	sta	<dpTmp2
+@skip	lda	<dpTmp5
+	beq	@add
+	asl	<dpC
+	rol	<dpC+2
+	rol	<dpC+4
+	rol	<dpC+6
+	rol	<dpTmp3
+	bra	@loop
+@add	clc
+	lda	<dpD
+	adc	<dpTmp4
+	sta	<dpD
+	lda	<dpD+2
+	adc	#0
+	sta	<dpD+2
+	lda	<dpD+4
+	adc	#0
+	sta	<dpD+4
+	lda	<dpD+6
+	adc	#0
+	sta	<dpD+6
+	lda	<dpTmp2
+	adc	#0
+	bne	@ovf
+	ldx	#6
+@st	lda	<dpD,x
+	sta	<dpA,x
+	dex
+	dex
+	bpl	@st
+	clc
+	rts
+@ovf	sec
+	rts
+
+* ------------------------------------------------------------------
+* Integer binary op: OpA = OpA op OpB.  A reg = operator.
+* ------------------------------------------------------------------
+IntBinary
+	sta	<dpOp2
+	jsr	OpAToA
+	lda	<dpOp2
+	sec
+	sbc	#kFirstBin
+	asl	a
+	tax
+	jsr	(IntBinTab,x)
+	jmp	AToOpA
+
+IntBinTab
+	dc.w	I64Add,I64Sub,I64Mul,IntDiv,IntNone,IntNone,IntNone,IntNone
+	dc.w	I64And,I64Or,I64Xor,IntNor,I64ShlB,I64ShrB,IntMod
+IntNone	rts
+IntNor	jsr	I64Or
+	jmp	I64Not
+IntDiv	jsr	I64DivS
+	bcs	IntDiv0
+	rts
+IntMod	jsr	I64DivS
+	bcs	IntDiv0
+	ldx	#6
+@c	lda	<dpC,x
+	sta	<dpA,x
+	dex
+	dex
+	bpl	@c
+	rts
+IntDiv0	jsr	SetError		; divide by zero
+	rts
+
+* Integer unary op on X.  A reg = operator.
+IntUnary
+	pha
+	jsr	XToA
+	pla
+	cmp	#kShl1
+	bne	@1
+	jsr	I64Shl1
+	bra	@done
+@1	cmp	#kShr1
+	bne	@2
+	jsr	I64Shr1
+	bra	@done
+@2	cmp	#kRol
+	bne	@3
+	jsr	I64Rol
+	bra	@done
+@3	cmp	#kRor
+	bne	@4
+	jsr	I64Ror
+	bra	@done
+@4	cmp	#kTwos
+	bne	@5
+	jsr	I64Neg
+	bra	@done
+@5	cmp	#kOnes
+	bne	@6
+	jsr	I64Not
+	bra	@done
+@6	cmp	#kBSwap
+	bne	@7
+	jsr	I64BSwap
+	bra	@done
+@7	cmp	#kWSwap
+	bne	@done
+	jsr	I64WSwap
+@done	jmp	AToX
