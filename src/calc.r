@@ -3,10 +3,10 @@
 #include "TypesIIGS.r"
 
 resource rVersion (1) {
-	{0, 5, 0, release, 0},
+	{0, 5, 1, release, 0},
 	verUS,
 	"Calculator",
-	"0.5.0 -- a modern calculator desk accessory, built with gsasm"
+	"0.5.1 -- a modern calculator desk accessory, built with gsasm"
 };
 
 resource rComment (1) {

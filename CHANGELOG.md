@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.1
+
+- Programmer: the shift-by-y keys read x«y and x»y in 640 mode, as they
+  already did in 320 mode.
+- Programmer: the base in use (HEX, DEC or OCT) is now the white key and
+  the other two are plain text, so white means "on" as it does for RPN,
+  Tape and 1,000.
+- Programmer: a narrower space between groups of hex digits.
+
 ## 0.5.0
 
 The first release.

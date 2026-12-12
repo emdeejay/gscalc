@@ -288,7 +288,7 @@ def gen_prog(rng, base):
         for _ in range(nops):
             op = rng.choice(list(ref.IBIN))
             k, v = operand(depth)
-            if op in ("x<<y", "x>>y") and rng.random() < 0.8:
+            if op in ("x\xaby", "x\xbby") and rng.random() < 0.8:
                 v = rng.choice([0, 1, 4, 8, 31, 32, 63, 64, 65])
                 k = int_keys(v, base, rng)
             ops.append(op)

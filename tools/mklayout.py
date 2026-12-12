@@ -53,7 +53,7 @@ PROG = [
      ("D", "kD", "D"), ("E", "kE", "D"), ("F", "kF", "D"), ("AC", "kAC", "F"), ("/", "kDiv", "O")],
     [("NOR", "kNor", "F"), (MAC_SHL, "kShl1", "F"), (MAC_SHR, "kShr1", "F"),
      ("A", "kA", "D"), ("B", "kB", "D"), ("C", "kC", "D"), ("del", "kBack", "F"), ("x", "kMul", "O")],
-    [("x<<y", "kShlY", "F"), ("x>>y", "kShrY", "F"), ("RoL", "kRol", "F"),
+    [("x" + MAC_SHL + "y", "kShlY", "F"), ("x" + MAC_SHR + "y", "kShrY", "F"), ("RoL", "kRol", "F"),
      ("7", "7", "D"), ("8", "8", "D"), ("9", "9", "D"), ("(", "kLParen", "F"), ("-", "kSub", "O")],
     [("RoR", "kRor", "F"), ("2's", "kTwos", "F"), ("1's", "kOnes", "F"),
      ("4", "4", "D"), ("5", "5", "D"), ("6", "6", "D"), (")", "kRParen", "F"), ("+", "kAdd", "O")],
@@ -72,8 +72,7 @@ MODES = [("Basic", BASIC, 52, 14), ("Sci", SCI, 40, 14), ("Prog", PROG, 46, 13)]
 # don't fit) and no tape (the window would be wider than the screen).
 BASIC3_KW = 62
 PROG3_KW = 58
-SHORT3 = {"x<<y": "x" + MAC_SHL + "y", "x>>y": "x" + MAC_SHR + "y",
-          "Byte": "Byt", "Word": "Wrd"}     # 4-letter labels don't fit
+SHORT3 = {"Byte": "Byt", "Word": "Wrd"}     # 4-letter labels don't fit
 PROG3 = [[c if c is None or c[0] not in SHORT3 else (SHORT3[c[0]],) + c[1:]
           for c in row] for row in PROG]
 

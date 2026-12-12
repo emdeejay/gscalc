@@ -194,8 +194,8 @@ BtnsProg3
 	dc.w	65,318,78,376,kC,kC,stDigit,L074,L074
 	dc.w	65,380,78,438,kBack,kBack,stFunc,L075,L075
 	dc.w	65,442,78,500,kMul,kMul,stOp,L007,L007
-	dc.w	81,8,94,66,kShlY,kShlY,stFunc,L090,L090
-	dc.w	81,70,94,128,kShrY,kShrY,stFunc,L091,L091
+	dc.w	81,8,94,66,kShlY,kShlY,stFunc,L076,L076
+	dc.w	81,70,94,128,kShrY,kShrY,stFunc,L077,L077
 	dc.w	81,132,94,190,kRol,kRol,stFunc,L078,L078
 	dc.w	81,194,94,252,7,7,stDigit,L004,L004
 	dc.w	81,256,94,314,8,8,stDigit,L005,L005
@@ -210,8 +210,8 @@ BtnsProg3
 	dc.w	97,318,110,376,6,6,stDigit,L010,L010
 	dc.w	97,380,110,438,kRParen,kRParen,stFunc,L024,L024
 	dc.w	97,442,110,500,kAdd,kAdd,stOp,L015,L015
-	dc.w	113,8,126,66,kBSwap,kBSwap,stFunc,L092,L092
-	dc.w	113,70,126,128,kWSwap,kWSwap,stFunc,L093,L093
+	dc.w	113,8,126,66,kBSwap,kBSwap,stFunc,L090,L090
+	dc.w	113,70,126,128,kWSwap,kWSwap,stFunc,L091,L091
 	dc.w	113,132,126,190,kMod,kMod,stFunc,L084,L084
 	dc.w	113,194,126,252,1,1,stDigit,L012,L012
 	dc.w	113,256,126,314,2,2,stDigit,L013,L013
@@ -229,7 +229,7 @@ BtnsProg3
 	dc.w	$FFFF
 
 * ---- button labels: atlas slot, then a C string (MacRoman)
-NLabels	EQU	94
+NLabels	EQU	92
 	dc.w	0
 L000	dc.b	65,67,0	; 'AC'
 	dc.w	1
@@ -385,9 +385,9 @@ L074	dc.b	67,0	; 'C'
 	dc.w	75
 L075	dc.b	100,101,108,0	; 'del'
 	dc.w	76
-L076	dc.b	120,60,60,121,0	; 'x<<y'
+L076	dc.b	120,199,121,0	; 'x«y'
 	dc.w	77
-L077	dc.b	120,62,62,121,0	; 'x>>y'
+L077	dc.b	120,200,121,0	; 'x»y'
 	dc.w	78
 L078	dc.b	82,111,76,0	; 'RoL'
 	dc.w	79
@@ -413,10 +413,6 @@ L088	dc.b	48,48,0	; '00'
 	dc.w	89
 L089	dc.b	70,70,0	; 'FF'
 	dc.w	90
-L090	dc.b	120,199,121,0	; 'x«y'
+L090	dc.b	66,121,116,0	; 'Byt'
 	dc.w	91
-L091	dc.b	120,200,121,0	; 'x»y'
-	dc.w	92
-L092	dc.b	66,121,116,0	; 'Byt'
-	dc.w	93
-L093	dc.b	87,114,100,0	; 'Wrd'
+L091	dc.b	87,114,100,0	; 'Wrd'

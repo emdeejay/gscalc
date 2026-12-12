@@ -109,6 +109,7 @@ CASES = [
     ("repeat-last-step-p", "2+(3*4)==", "26", "14+12 ="),
     ("ee", "1{EE}3=", "1,000"),
     ("memory", "5{m+}3{m+}{AC}{mr}", "8"),
+    ("memory-modes", "{mc}5{m+}{Mode>Programmer}{Mode>Basic}{Mode>Scientific}" + ESC + "{mr}{mc}", "5"),
     ("memory-clear", "!{mc}{AC}{mr}", "0"),
     ("mr-paren", "5{m+}{AC}{mr}(2)={mc}", "10", "5x(2) ="),
     ("sinh", "0{sinh}", "0"),
@@ -139,7 +140,7 @@ CASES = [
     ("prog-or", "{HEX}f0{OR}f=", "FF"),
     ("prog-xor", "{HEX}ff{XOR}f=", "F0"),
     ("prog-shl", "{HEX}1{\xab}", "2"),
-    ("prog-shly", "{HEX}1{x<<y}10=", "1 0000"),
+    ("prog-shly", "{HEX}1{x\xaby}10=", "1 0000"),
     ("prog-twos", "{DEC}1{2's}", "-1"),
     ("prog-ones-hex", "{HEX}0{1's}", "FFFF FFFF FFFF FFFF"),
     ("prog-byte-swap", "{HEX}1234{Byte}", "3412 0000 0000 0000"),   # 64-bit flip

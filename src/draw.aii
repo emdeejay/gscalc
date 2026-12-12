@@ -569,9 +569,9 @@ BtnLabel
 	bra	@fin
 @set	sty	<dpStr
 	bra	@fin
-@base	cpy	Base
-	bne	@fin
-	inc	<dpTmp3
+@base	cpy	Base			; the base in use is the white key, like
+	beq	@fin			; a mode-bar toggle that is on: the
+	inc	<dpTmp3			; other two are inverted
 	bra	@fin
 @mode	cpy	Mode
 	bne	@fin
@@ -897,7 +897,24 @@ GlyphW
 	lda	DynTab+2,x
 	bra	@w
 @st	lda	GlyTab+2,x
-@w	cmp	#15
+@w	cpx	#0			; Programmer's space groups hex digits:
+	bne	@t			; two thirds of one is enough to show it
+	pha
+	lda	Mode
+	cmp	#mProg
+	bne	@full
+	lda	ErrFlag			; ("Not a number" keeps its spaces)
+	bne	@full
+	pla
+	lsr	a			; (w/2 + w/4, even)
+	sta	GapW
+	lsr	a
+	clc
+	adc	GapW
+	and	#$FFFE
+	rts
+@full	pla
+@t	cmp	#15
 	bcc	@out
 	sec
 	sbc	Tight
@@ -905,6 +922,7 @@ GlyphW
 @none	ldx	#0
 	lda	#0
 	rts
+GapW	dc.w	0
 
 * EntryFits: C set if the number being typed fits the display at its
 * tightest (typed text isn't shortened, as results are).

@@ -30,7 +30,7 @@ LinkIIgs and RezIIgs, driven by an MPW makefile).
   asinh/acosh/atanh). All in SANE extended precision, shown to 16
   significant digits.
 - **Programmer:** 64-bit integers in HEX/DEC/OCT, AND OR XOR NOR, shifts
-  (« ») and rotates, x<<y, x>>y, two's and one's complement, byte and word
+  (« ») and rotates, x«y, x»y, two's and one's complement, byte and word
   flip, mod. The bit field shows the value's 64 bits; click a bit to toggle it.
 - **Paper tape** (the Tape button, or ⌘T) listing each calculation.
 - **Thousands separators** (the 1,000 button, or ⌘,).
@@ -52,9 +52,8 @@ LinkIIgs and RezIIgs, driven by an MPW makefile).
   from the Mode menu or ⌘1 / ⌘3. Scientific's keypad doesn't fit a
   320-pixel screen, so it is dimmed in the menu and ⌘2 beeps. Both keypads
   have wider keys, and the mode bar has no RPN toggle, to make room for
-  the Mode menu: ⌘R still switches RPN on and off. Programmer uses `x«y`,
-  `x»y`, `Byt` and `Wrd` for the labels that still don't fit, and has no
-  bit field, since 64 bits don't fit across. It has no tape either, as the
+  the Mode menu: ⌘R still switches RPN on and off. Programmer uses `Byt` and
+  `Wrd` for the labels that still don't fit, and has no bit field, since 64 bits don't fit across. It has no tape either, as the
   window would be wider than the screen: the tape comes back on returning
   to Basic.
 
@@ -103,7 +102,7 @@ holding those decimals in binary, and not 0.
 
 ## Installing
 
-Download `Calc.0.5.0.shk` (a ShrinkIt archive) or `Calc.0.5.0.po`
+Download `Calc.0.5.1.shk` (a ShrinkIt archive) or `Calc.0.5.1.po`
 (an 800K ProDOS disk image) from the
 [releases page](https://github.com/emdeejay/gscalc/releases). Each holds
 the desk accessory and a ReadMe, and nothing else. Copy `Calculator` into
@@ -127,7 +126,7 @@ python3 build.py --disk     # ...plus build/calc.po, a bootable System 6.0.1
 python3 build.py --disk --no-fonts   # ...without them (tests the fallback)
 python3 build.py --disk320  # ...plus build/calc320.po and calc320nofm.po,
                             #    with a 320-mode test program as System/Start
-python3 build.py --release  # ...plus build/release/Calc.0.5.0.shk and
+python3 build.py --release  # ...plus build/release/Calc.0.5.1.shk and
                             #    .po, the downloads: the NDA and a ReadMe
 ```
 
@@ -276,7 +275,11 @@ and clicked, and checks the Mode menu (Scientific dimmed, ⌘2 refused, the
 menu under its button), Programmer's keypad and its lack of a tape, the
 tape in Basic, and what reopening keeps. Then it boots `calc320nofm.po`,
 whose `NoFontMgr` file makes Host320 leave out the Font Manager, to test
-the fallback digits, hex included.
+the fallback digits, hex included. Host320's File menu also has Switch
+Mode, which shuts the tools down and starts them again in the other screen
+mode, as a program that offers both does: a third session switches to 640
+mode and back with the calculator open, and checks that it is closed each
+time, opens to fit the new screen, and keeps its value, memory and tape.
 
 ### The emulator
 

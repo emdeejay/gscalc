@@ -6,6 +6,11 @@
 *	320 mode, puts up an Apple menu (with the desk accessories) and a
 *	File menu with Quit, and runs TaskMaster.
 *
+*	File > Switch Mode shuts the tools down and starts
+*	them again in the other mode, 640 or 320, as a program that offers
+*	both does.  The Desk Manager closes any open desk accessory on the
+*	way, and the next one opens on a different screen.
+*
 *	If the boot volume has a file named NoFontMgr, the Font Manager is
 *	left out of the tool list, as many 320-mode programs (games, paint
 *	programs) leave it out; the NDA then has to do without it.
@@ -38,7 +43,10 @@ Host	PROC
 	bcs	@fm
 	lda	#(ToolsNoFM-ToolList)/4
 	sta	SSRec+10
-@fm	pha				; StartUpTools -> StartStop ref (long)
+@fm	stz	SSRec+4			; (a second start: no resource file
+	stz	SSRec+6			; or direct page yet)
+	stz	SSRec+8
+	pha				; StartUpTools -> StartStop ref (long)
 	pha
 	lda	MyID
 	pha
@@ -92,11 +100,24 @@ Host	PROC
 @menu	lda	TaskRec+16		; item ID
 	cmp	#258
 	beq	@quit
+	cmp	#259
+	beq	@switch
 	pea	0			; unhighlight the title
 	lda	TaskRec+18		; menu ID
 	pha
 	_HiliteMenu
 	bra	@loop
+
+@switch	pea	0			; all the tools down, and up again in
+	lda	SSRef+2			; the other mode
+	pha
+	lda	SSRef
+	pha
+	_ShutDownTools
+	lda	SSRec+2
+	eor	#$80
+	sta	SSRec+2
+	brl	@fm
 
 @quit	pea	0
 	lda	SSRef+2
@@ -151,6 +172,7 @@ AppleMenu	dc.b	'>>@\XN1',13
 		dc.b	'---\N257D',13
 		dc.b	'.'
 FileMenu	dc.b	'>> File \N2',13
+		dc.b	'--Switch Mode\N259',13
 		dc.b	'--Quit\N258*Qq',13
 		dc.b	'.'
 	ENDP

@@ -366,10 +366,10 @@ IBIN = {
     "x": lambda a, b: wrap(a * b), "/": idiv, "mod": imod,
     "AND": lambda a, b: wrap(a & b), "OR": lambda a, b: wrap(a | b),
     "XOR": lambda a, b: wrap(a ^ b), "NOR": lambda a, b: wrap(~(a | b)),
-    "x<<y": shl, "x>>y": shr,
+    "x\xaby": shl, "x\xbby": shr,
 }
 # precedence as the calculator documents it (engine.aii PrecTab)
-IPREC = {"x": 6, "/": 6, "mod": 6, "+": 5, "-": 5, "x<<y": 4, "x>>y": 4,
+IPREC = {"x": 6, "/": 6, "mod": 6, "+": 5, "-": 5, "x\xaby": 4, "x\xbby": 4,
          "AND": 3, "XOR": 2, "OR": 1, "NOR": 1}
 IUN = {
     "\xab": lambda a: wrap(a << 1), "\xbb": lambda a: wrap((a & M64) >> 1),

@@ -21,7 +21,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
-from harness.session import (open_calculator, reopen, shot,          # noqa: E402
+from harness.session import (open_calculator, reopen, shot, switch_mode,          # noqa: E402
                              DISK320, DISK320_NOFM)
 from harness.calc import CalcProbe, Buttons                          # noqa: E402
 from harness.trace import Syms, find_base                            # noqa: E402
@@ -273,8 +273,68 @@ def nofm_session():
     return fails
 
 
+def switch_session():
+    """The host program changes screen mode, by shutting its tools down
+    and starting them again (Host320's File > Switch Mode), with
+    the calculator open each time.  The Desk Manager closes it; opened
+    again, it has to fit the new screen and keep what it held."""
+    emu = open_calculator(DISK320, mode=320)
+    fails = 0
+    try:
+        syms = Syms(find_base(emu))
+        p = CalcProbe(emu)
+        b = Buttons(emu, syms, p)
+        run_script(p, b, ESC + ESC + "12345*678=" + CMD + "t")
+        fails = check(fails, b.is320 and word(emu, syms, "WinPW") == 298,
+                      "320 mode, Basic with the tape")
+
+        switch_mode(emu, 320)                           # -> 640
+        fails = check(fails, emu.peek_long(syms.addr("WinPtr")) == 0,
+                      "closed by the switch to 640")
+        reopen(emu, "host640")
+        time.sleep(1.5)
+        b = Buttons(emu, syms, p)
+        fails = check(fails, emu.peek_long(syms.addr("WinPtr")) != 0 and not b.is320,
+                      "opened again in 640 mode")
+        labels = {k["label"] for k in b.table()}
+        fails = check(fails, {"RPN", "Tape"} <= labels, "640 mode bar")
+        fails = check(fails, p.display == "8,369,910" and word(emu, syms, "TapeOn") == 1,
+                      f"value and tape kept: {p.display!r}")
+        shot(emu, "switch_640")
+        fails += run_cases(emu, syms, p, b, [
+            ("sw640-sci", "!" + CMD + "2" + ESC + ESC + "2{x^2}{m+}", "4"),
+            ("sw640-prog", "!" + CMD + "3{HEX}ff{x\xaby}4=", "FF0"),
+            ("sw640-recall", "!" + CMD + "2" + ESC + ESC + "{mr}", "4"),
+        ], "")
+        shot(emu, "switch_640_sci")
+
+        switch_mode(emu, 640)                           # -> 320, from Scientific
+        fails = check(fails, emu.peek_long(syms.addr("WinPtr")) == 0,
+                      "closed by the switch to 320")
+        reopen(emu, 320)
+        time.sleep(1.5)
+        b = Buttons(emu, syms, p)
+        fails = check(fails, emu.peek_long(syms.addr("WinPtr")) != 0 and b.is320,
+                      "opened again in 320 mode")
+        fails = check(fails, word(emu, syms, "Mode") == 0 and word(emu, syms, "WinPW") == 298,
+                      f"Basic with the tape (Mode {word(emu, syms, 'Mode')}, "
+                      f"window {word(emu, syms, 'WinPW')})")
+        fails = check(fails, p.display == "4" and word(emu, syms, "MemFlag") == 1,
+                      f"value and memory kept: {p.display!r}")
+        fails += run_cases(emu, syms, p, b, [
+            ("sw320-click", "{9}{-}{1}{2}{=}", "-3"),
+            ("sw320-prog", "!" + CMD + "3{HEX}1{x\xaby}10=", "1 0000"),
+        ], "")
+        shot(emu, "switch_320")
+    finally:
+        emu.close()
+    return fails
+
+
 def main():
     fails = main_session()
+    if "--no-switch" not in sys.argv:
+        fails += switch_session()
     if "--no-nofm" not in sys.argv:
         fails += nofm_session()
     print(f"{fails} failure(s)")
