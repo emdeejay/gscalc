@@ -1,0 +1,43 @@
+# What the tests need beyond the build, all of it:
+#
+#     pip install -r requirements-test.txt
+#
+# gstest is what drives the emulator: the desktop driver the window
+# tests use (tests/test_calc.py and the rest), and the guest test runner
+# and its host side that the console tests use (build.py --console,
+# tests/test_console.py, tests/fidelity.py).  Both began in this
+# repository (harness/emu.py, test/runner.aii, harness/gstest/) and now
+# have their own: https://github.com/emdeejay/gstest
+#
+# Its two extras bring what it assembles and builds disks with: gsasm
+# (guest) and a2til (images), the same two packages the build uses.
+#
+# It is pinned to a release on PyPI, exactly: 0.3.0, gstest's first
+# public release.  (Before that the pin was a git URL on a private
+# server, at a commit and then at the tag v0.2.0rc1.  tests/test_depend.py
+# and tests/test_harness.py hold this line to the form
+# `gstest[guest,images]==X.Y.Z`, and to the release harness/gstestdep.py
+# names.)
+#
+# The emulator the tests run in is GSSquared's release 1.2.0 (upstream's
+# tag v1.2.0, commit c4f451bb), the one gstest 0.3.0 supports; `gstest
+# emulator build` builds exactly that (README, Testing).
+#
+# When this line changes, a gstest that is already installed has to be
+# replaced, and pip does not always do that by itself (it keeps an
+# install whose version number is the same).  This does, and leaves
+# gsasm and a2til installed whether or not they were before:
+#
+#     pip install --force-reinstall -r requirements-test.txt
+#     uv pip install --reinstall-package gstest -r requirements-test.txt
+#
+# (Not pip's --no-deps: that replaces gstest alone, and an environment
+# that had only an old gstest is left without the assembler.)
+#
+# harness/gstestdep.py checks which gstest is there (its REVISION, the
+# number gstest raises when it has something new to ask for, and the
+# names this project calls of it) and says so if it is an earlier one.
+# gstest's version is a release version of its own and not the
+# revision: 0.3.0 is revision 11 (0.2.0rc1 was 8, the first with both the
+# unit layer, gstest.batch, and the desktop driver, gstest.desktop).
+gstest[guest,images]==0.3.0

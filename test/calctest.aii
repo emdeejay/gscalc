@@ -1,0 +1,658 @@
+*	calctest.aii -- CalcTest, the Calculator's console test target.
+*
+*	The engine, arithmetic, formatting, key map and display fitting
+*	of the NDA, assembled from the same source files, as a GS/OS
+*	application with no window: it starts the Tool Locator, the Memory
+*	Manager and SANE, and hands itself to the guest test runner
+*	(runner.aii), which a host drives over the emulator's debug
+*	protocol.  Installed as System/Start on a test disk, it is what
+*	GS/OS runs at boot in place of the Finder.
+*
+*	It registers a vector callback and a small table of tests.
+*
+*	A vector is a string of keys:
+*	  $01-$7F	a character, as typed: through the NDA's key map
+*	  $11		the next character is with the Command key
+*	  $12		from here on, stop at an error (what a script run
+*			with stop_on_error does: the keys after one would
+*			start a new calculation)
+*	  $13		a snapshot: write out what the window would be
+*			showing now, and how things stand (below), and
+*			let go of $12: the keys up to here were one step
+*			of a case, and the next step starts
+*	  $14		from here on, write nothing at "=": the vector's
+*			output is its snapshots and nothing else
+*	  $15		from here on, write the display out after every key
+*			(and nothing else): one string a key, whether the
+*			key did anything or not (Classic mode's cases:
+*			Apple's Calculator is compared key by key)
+*	  $80+n		action n itself: a button the keyboard hasn't
+*	After every "=" the display and the expression line (C strings)
+*	are written out.  A key the map doesn't know is not acted on,
+*	and is counted and kept: CVDead is how many of the vector's keys
+*	the map declined, and CVDeadKeys the first 16 of them, in order
+*	(the character, with $80 if Command was held), for the host to
+*	hold against what it expected, key for key (none, unless the
+*	case says a key is dead on purpose).  A key that stopped mapping
+*	would otherwise only show as a different answer, or not at all
+*	(0 before a square root, say).
+*
+*	What a vector did is counted from its own start, so that none
+*	of it depends on what the machine did before:
+*	  CVKeys	keys typed (characters and actions; not the ones
+*			an error skipped)
+*	  CVDead	of those, the ones the map declined
+*	  CVLines	lines it added to the tape (counted key by key
+*			from the move of the tape's head, so a whole
+*			turn of the tape's 24 lines is 24, not none)
+*	  CVBeep0	BeepN when it began
+*
+*	A snapshot is the display and the expression line (C strings),
+*	then 22 bytes: DispN, ErrFlag and the beeps since the vector
+*	began (words), XReg (10 bytes), and CVLines, CVDead and CVKeys
+*	(words).  With $12 in force, an error skips the keys as far as the
+*	next snapshot, which is still taken: a case of several steps is
+*	one vector, and each step reports, whatever the one before did.
+*	So a case needs nothing of the machine but the state its first
+*	keys set, its output is the same size on any machine, and cases
+*	can be dealt out to several machines.
+
+	CASE	OFF
+	PRINT	OFF
+	INCLUDE	'M16.Locator'
+	INCLUDE	'M16.Memory'
+	INCLUDE	'E16.SANE'
+	INCLUDE	'M16.SANE'
+	PRINT	ON
+
+	INCLUDE	'equates.aii'
+
+CalcTest	PROC
+	LONGA	ON
+	LONGI	ON
+	INCLUDE	'runmacs.aii'
+
+Main	phk
+	plb
+	_TLStartUp
+	pha
+	_MMStartUp
+	pla
+	sta	MyID
+	jsr	NewDP			; our direct page, and SANE's
+	bcc	@dp
+	lda	#$0101
+	jmp	RunnerDie
+@dp	jsr	StartSANE
+	bcc	@sane
+	lda	#$0102
+	jmp	RunnerDie
+@sane	phd
+	lda	MyDP
+	tcd
+	pea	0			; round to nearest, extended, no halts
+	FSETENV
+	jsr	ResetAll
+	jsr	ResizeWindow		; (the display's width for the mode)
+	pld
+	lda	#CalcTests
+	ldx	#NCalcTests
+	jsr	RunSetTests
+	lda	#CalcVector
+	jsr	RunSetVector
+	lda	MyID
+	jmp	RunnerMain
+
+* NewDP: two pages in bank 0: [MyDP] ours, [SaneDP] SANE's, zeroed
+* (SANE takes its environment, halts included, from its page).
+NewDP	pha
+	pha
+	pea	0
+	pea	$0200
+	lda	MyID
+	pha
+	pea	$C015			; locked, fixed, page-aligned, bank 0
+	pea	0
+	pea	0
+	_NewHandle
+	pla
+	sta	<rzP
+	pla
+	sta	<rzP+2
+	bcc	@ok
+	rts
+@ok	lda	[rzP]
+	sta	MyDP
+	clc
+	adc	#$0100
+	sta	SaneDP
+	phd
+	lda	MyDP
+	tcd
+	ldx	#$01FE
+@z	stz	<0,x
+	dex
+	dex
+	bpl	@z
+	pld
+	clc
+	rts
+
+* StartSANE: as the NDA does (nda.aii): start it if nobody has.
+StartSANE
+	pha
+	_SANEStatus
+	pla
+	bcs	@load
+	cmp	#0
+	bne	@ok
+@load	pea	SaneTool
+	pea	$0000
+	_LoadOneTool
+	bcs	@fail
+	lda	SaneDP
+	pha
+	_SANEStartUp
+	bcs	@fail
+@ok	clc
+	rts
+@fail	sec
+	rts
+
+* ==================================================================
+* CalcVector: the runner's callback.  X = the vector, A = its length.
+* CalcKeys: X = a C string of keys, for the tests.
+* ==================================================================
+CalcKeys
+	stx	CVPtr
+	stz	CVOpt
+	ldy	#0
+@n	lda	|0,x
+	and	#$00FF
+	beq	@d
+	inx
+	iny
+	bra	@n
+@d	sty	CVLen
+	stz	CVPos
+	bra	CVRun
+CalcVector
+	stx	CVPtr
+	sta	CVLen
+	stz	CVOpt
+	stz	CVPos
+CVRun	stz	CVDead			; what this vector does is counted from
+	stz	CVKeys			; here
+	stz	CVLines
+	lda	BeepN
+	sta	CVBeep0
+	phd
+	lda	MyDP
+	tcd
+	stz	CVCmd
+CVNext	lda	CVPos
+	cmp	CVLen
+	bcc	@more
+	jmp	CVDone
+@more	lda	CVOpt			; stop at an error?
+	lsr	a
+	bcc	@go
+	lda	ErrFlag
+	beq	@go
+	jsr	CVSkip			; (to the next snapshot, or the end)
+	bra	CVNext
+@go	lda	CVPtr
+	clc
+	adc	CVPos
+	tax
+	inc	CVPos
+	lda	|0,x
+	and	#$00FF
+	cmp	#$11
+	bne	@0
+	sta	CVCmd
+	bra	CVNext
+@0	cmp	#$12
+	bne	@1
+	lda	CVOpt
+	ora	#1
+	sta	CVOpt
+	bra	CVNext
+@1	cmp	#$13
+	bne	@2
+	jsr	CVSnap
+	bra	CVNext
+@2	cmp	#$14
+	bne	@3
+	lda	CVOpt
+	ora	#2
+	sta	CVOpt
+	bra	CVNext
+@3	cmp	#$15
+	bne	@4
+	lda	CVOpt
+	ora	#4
+	sta	CVOpt
+	jmp	CVNext
+@4	inc	CVKeys			; (a key is typed: a character or an action)
+	cmp	#$80
+	bcc	@key
+	and	#$007F
+	stz	CVCmd
+	bra	@act
+@key	sta	CVKey
+	ldx	CVCmd
+	beq	@plain
+	ora	#$0080
+@plain	sta	CVKeyD			; (as CVDeadKeys would have it)
+	lda	CVKey
+	stz	CVCmd
+	jsr	MapKey			; (keymap.aii, as HandleKey does)
+	bcc	@act
+	lda	CVDead			; not one of ours: nothing is done, and
+	cmp	#16			; the host is told how many, and which
+	bcs	@full
+	tax
+	lda	CVKeyD
+	sta	CVDeadKeys,x		; (a word: the next one's first byte is
+@full	inc	CVDead			; this one's second)
+	jsr	ClsOther		; (Classic is told: its "=" cares)
+	jmp	@step
+@act	sta	CVAct
+	jsr	CVTapeBefore
+	lda	CVAct
+	jsr	DoKeyAction
+	jsr	CVTapeAfter		; (the tape lines this key added)
+	lda	CVOpt
+	and	#4
+	bne	@show
+	lda	CVAct
+	cmp	#kEq
+	beq	@eq
+	jmp	CVNext
+@eq	lda	CVOpt			; (quiet: the snapshots say it all)
+	and	#2
+	beq	@say
+	jmp	CVNext
+@say	jsr	CalcFit
+	ldx	#DispStr
+	jsr	RunPutCStr
+	ldx	#ExprBuf
+	jsr	RunPutCStr
+	jmp	CVNext
+@step	lda	CVOpt			; (a key that isn't one: the display
+	and	#4			; after it all the same)
+	bne	@show
+	jmp	CVNext
+@show	jsr	CalcFit
+	ldx	#DispStr
+	jsr	RunPutCStr
+	jmp	CVNext
+CVDone	jsr	CalcFit			; (what the window would be showing)
+	pld
+	rts
+
+* CVSkip: an error, and $12 in force: pass over the keys up to the next
+* snapshot and take it; with none left, the vector is over.
+* The tape lines one key adds, added to CVLines: how far the tape's
+* head moved, round the 24.  A head that is where it was is no line, or
+* a whole turn of the tape; they are told apart by the slot the head
+* stands at, which is the next to be written and so the first a turn
+* writes: it is kept before the key and compared after, and if it has
+* changed the key added 24.  (What cannot be seen: a single key that
+* adds 24 lines, or 48, the one that lands in that slot the same, byte
+* for byte, as the line it replaces.  That is counted as none.  And 48
+* different lines are counted as 24.  No key of the calculator's adds
+* more than two.)
+CVTapeBefore
+	lda	TapeHead
+	sta	CVHead
+	jsr	CVSlotX
+	ldy	#0
+@sv	lda	TapeBuf,x
+	sta	CVSlot,y
+	inx
+	inx
+	iny
+	iny
+	cpy	#TapeLen
+	bcc	@sv
+	rts
+CVTapeAfter
+	sec
+	lda	TapeHead
+	sbc	CVHead
+	bcs	@moved
+	adc	#TapeLines
+@moved	cmp	#0
+	bne	@add
+	lda	CVHead			; where it was: is the slot as it was?
+	jsr	CVSlotX
+	ldy	#0
+@cm	lda	TapeBuf,x
+	cmp	CVSlot,y
+	bne	@turn
+	inx
+	inx
+	iny
+	iny
+	cpy	#TapeLen
+	bcc	@cm
+	lda	#0
+	bra	@add
+@turn	lda	#TapeLines
+@add	clc
+	adc	CVLines
+	sta	CVLines
+	rts
+CVSlotX	asl	a			; A = a slot of the tape -> X = its offset
+	asl	a			; in TapeBuf (TapeLen is 32)
+	asl	a
+	asl	a
+	asl	a
+	tax
+	rts
+
+CVSkip	lda	CVPos
+	cmp	CVLen
+	bcs	@end
+	lda	CVPtr
+	clc
+	adc	CVPos
+	tax
+	inc	CVPos
+	lda	|0,x
+	and	#$00FF
+	cmp	#$13
+	bne	CVSkip
+	jmp	CVSnap
+@end	rts
+
+* CVSnap: the snapshot.  Ends the step: $12 is let go.
+CVSnap	jsr	CalcFit
+	ldx	#DispStr
+	jsr	RunPutCStr
+	ldx	#ExprBuf
+	jsr	RunPutCStr
+	ldx	#DispN
+	ldy	#2
+	jsr	RunPutMem
+	ldx	#ErrFlag
+	ldy	#2
+	jsr	RunPutMem
+	sec				; (the beeps of this vector, not of the
+	lda	BeepN			; machine)
+	sbc	CVBeep0
+	sta	CVTmp
+	ldx	#CVTmp
+	ldy	#2
+	jsr	RunPutMem
+	ldx	#XReg
+	ldy	#10
+	jsr	RunPutMem
+	ldx	#CVLines		; CVLines, CVDead, CVKeys
+	ldy	#6
+	jsr	RunPutMem
+	lda	CVOpt
+	and	#$FFFE
+	sta	CVOpt
+	rts
+
+CVPtr	dc.w	0
+CVLen	dc.w	0
+CVPos	dc.w	0
+CVOpt	dc.w	0
+CVCmd	dc.w	0
+CVAct	dc.w	0
+CVKey	dc.w	0
+CVKeyD	dc.w	0
+CVHead	dc.w	0
+CVSlot	ds.b	TapeLen			; the tape's slot at CVHead, before a key
+CVTmp	dc.w	0
+CVBeep0	dc.w	0			; BeepN when this vector began
+CVLines	dc.w	0			; tape lines this vector added   (these
+CVDead	dc.w	0			; keys of it the map declined     three
+CVKeys	dc.w	0			; keys of it that were typed      together)
+CVDeadKeys ds.b	18			; the first 16 it declined
+
+* ==================================================================
+* The test table.  The last two fail and crash on purpose: they are
+* how the host's own tests check that the runner reports both.
+* ==================================================================
+CalcTests
+	TestEntry	TnAdd,TAdd,TClear,0
+	TestEntry	TnPrec,TPrec,TClear,0
+	TestEntry	TnDiv0,TDiv0,TClear,TClear
+	TestEntry	TnProg,TProg,TClear,TBasic
+	TestEntry	TnMem,TMem,TClear,0
+	TestEntry	TnSci,TSci,TClear,TBasic
+	TestEntry	TnAnd,TAnd,TClear,TBasic
+	TestEntry	TnRPN,TRPN,TClear,TRPNOff
+	TestEntry	TnSnap,TSnap,TClear,0
+	TestEntry	TnTurn,TTurn,TClear,TClear
+	TestEntry	TnFail,TFail,0,0
+	TestEntry	TnCrash,TCrash,0,0
+	TestEntry	TnAfter,TAdd,TClear,0
+NCalcTests	EQU	(*-CalcTests)/RunTestSize
+
+TnAdd	dc.b	'basic.add',0
+TnPrec	dc.b	'basic.precedence',0
+TnDiv0	dc.b	'basic.divide-by-zero',0
+TnProg	dc.b	'programmer.hex',0
+TnMem	dc.b	'engine.x-register',0
+TnSci	dc.b	'scientific.functions',0
+TnAnd	dc.b	'programmer.bits',0
+TnRPN	dc.b	'rpn.stack',0
+TnSnap	dc.b	'vector.stop-ends-at-a-snapshot',0
+TnTurn	dc.b	'vector.tape-lines-of-one-key',0
+TnFail	dc.b	'runner.fails-on-purpose',0
+TnCrash	dc.b	'runner.crashes-on-purpose',0
+TnAfter	dc.b	'runner.after-the-crash',0
+
+TClear	ldx	#KsClear
+	jmp	CalcKeys
+TBasic	ldx	#KsBasic
+	jmp	CalcKeys
+
+TAdd	ldx	#KsAdd
+	jsr	CalcKeys
+	AssertStr	DispStr,SFive
+	AssertStr	ExprBuf,SAddX
+	rts
+
+TPrec	ldx	#KsPrec
+	jsr	CalcKeys
+	AssertStr	DispStr,SFourteen
+	rts
+
+TDiv0	ldx	#KsDiv0
+	jsr	CalcKeys
+	AssertEqW	ErrFlag,#1
+	AssertStr	DispStr,SNaN
+	rts
+
+TProg	ldx	#KsProg
+	jsr	CalcKeys
+	AssertEqW	Mode,#mProg
+	AssertEqW	Base,#16
+	AssertStr	DispStr,SFF
+	rts
+
+TMem	ldx	#KsAdd			; (X is 5, as a SANE extended)
+	jsr	CalcKeys
+	AssertMem	XReg,XFive,10
+	rts
+
+* The engine in this program is the NDA's whole engine: the three
+* tests below are Scientific (functions, a power, brackets),
+* Programmer (bases, bit operators, a shift) and RPN (Enter, the lift,
+* swap and roll), each by its keys.
+TSci	ldx	#KsSci
+	jsr	CalcKeys
+	AssertEqW	Mode,#mSci
+	AssertFalse	ErrFlag
+	AssertStr	DispStr,SThirteen	; sqrt(144)+2^3-(4+3) = 13
+	ldx	#KsSciBad
+	jsr	CalcKeys
+	AssertTrue	ErrFlag			; sqrt(-1)
+	AssertStr	DispStr,SNaN
+	rts
+
+TAnd	ldx	#KsAnd
+	jsr	CalcKeys
+	AssertEqW	Mode,#mProg
+	AssertEqW	Base,#8
+	AssertStr	DispStr,SOct		; ($FF and $3C) << 4 = $3C0 = 1700 octal
+	AssertMem	XReg,X3C0,8
+	rts
+
+TRPN	ldx	#KsRPN
+	jsr	CalcKeys
+	AssertEqW	RPNOn,#1
+	AssertEqW	VSP,#0			; (no algebraic stacks in RPN)
+	AssertStr	DispStr,SFourteen	; 2 Enter 3 Enter 4 x + = 14
+	ldx	#KsRoll
+	jsr	CalcKeys
+	AssertStr	DispStr,SFive		; 5 Enter 7, swap: 5 on top
+	ldx	#KsRollOne
+	jsr	CalcKeys
+	AssertStr	DispStr,SThree		; 1 2 3 4, one roll down: 3 on top,
+	AssertMem	XReg,XThree,10		; over 2, 1 and 4 (a roll the other
+	AssertMem	YReg,XTwo,10		; way would leave 1 over 4, 3 and 2,
+	AssertMem	ZReg,XOne,10		; and two rolls, below, cannot tell
+	AssertMem	TReg,XFour,10		; the two apart)
+	AssertEqW	CVKeys,#10		; (ten keys typed, none declined)
+	ldx	#KsRollDn
+	jsr	CalcKeys
+	AssertStr	DispStr,STwo		; 1 2 3 4, roll, roll: 2 on top (a
+	AssertMem	XReg,XTwo,10		; swap, or nothing, would leave 4)
+	AssertMem	YReg,XOne,10		; ...over 1, 4 and 3
+	AssertMem	ZReg,XFour,10
+	AssertMem	TReg,XThree,10
+	AssertEqW	CVDead,#0		; every one of those keys was taken
+	ldx	#KsDeadKey
+	jsr	CalcKeys
+	AssertEqW	CVDead,#1		; and Basic's dead "e" is counted,
+	AssertEqW	CVDeadKeys,#'e'		; and is the "e"
+	AssertEqW	CVKeys,#5
+	rts
+TRPNOff	lda	RPNOn			; (leave it as the next test expects,
+	beq	@off			; whatever this one did)
+	ldx	#KsRPNKey
+	jsr	CalcKeys
+@off	ldx	#KsClear
+	jmp	CalcKeys
+
+* The vector keys $12 and $13: an error skips to the snapshot, the
+* snapshot lets go of $12, and the keys after it are taken.
+TSnap	ldx	#KsSnap
+	jsr	CalcKeys
+	AssertFalse	ErrFlag
+	AssertStr	DispStr,SFive
+	rts
+
+* The count of the tape lines one key adds (CVTapeBefore, CVTapeAfter),
+* with the calculator's own TapeAdd2 standing in for a key that adds
+* more lines than any key of a sound calculator does: none, two, 23,
+* and 24, which brings the head back to where it was.
+TTurn	stz	CVLines
+	jsr	CVTapeBefore
+	jsr	CVTapeAfter
+	AssertEqW	CVLines,#0		; nothing added
+	lda	#2
+	jsr	TTurnAdd
+	AssertEqW	CVLines,#2
+	stz	CVLines
+	lda	#23
+	jsr	TTurnAdd
+	AssertEqW	CVLines,#23
+	stz	CVLines
+	lda	#24			; a whole turn: the head where it was
+	jsr	TTurnAdd
+	AssertEqW	CVLines,#24
+	AssertEqW	CVHead,TapeHead
+	stz	CVLines
+	jsr	CVTapeBefore		; ...and after it, nothing is still none
+	jsr	CVTapeAfter
+	AssertEqW	CVLines,#0
+	rts
+TTurnAdd				; one "key" that adds A lines, each
+	sta	TTurnN			; unlike the last (the serial in it)
+	jsr	CVTapeBefore
+@more	lda	TTurnN
+	beq	@done
+	dec	TTurnN
+	inc	TTurnStr		; ('A', 'B', ...: no two lines the same)
+	phd
+	lda	MyDP
+	tcd
+	lda	#NulStr
+	ldx	#TTurnStr
+	jsr	TapeAdd2
+	pld
+	bra	@more
+@done	jmp	CVTapeAfter
+TTurnN	dc.w	0
+TTurnStr dc.b	'@ a line',0
+
+TFail	AssertEqW	#1,#2
+	AssertStr	SFive,SFourteen
+	AssertMem	XFive,SNaN,10
+	rts
+
+TCrash	lda	#$1234
+	ldx	#$5678
+	ldy	#$9ABC
+	brk	$C5
+	rts
+
+KsClear	dc.b	$1B,$1B,0
+KsBasic	dc.b	$1B,$80+kDec,$11,'1',0
+KsAdd	dc.b	'2+3=',0
+KsPrec	dc.b	'2+3*4=',0
+KsDiv0	dc.b	'1/0=',0
+KsProg	dc.b	$11,'3',$80+kHex,'ff+0=',0
+KsSci	dc.b	$11,'2','144',$80+kSqrt,'+2^3-(4+3)=',0
+KsSciBad dc.b	$1B,$1B,'1',$80+kNeg,$80+kSqrt,0
+KsAnd	dc.b	$11,'3',$80+kHex,'(ff&3c)',$80+kShlY,'4=',$80+kOct,0
+KsRPN	dc.b	$11,'r','2',$0D,'3',$0D,'4*+',0
+KsRoll	dc.b	$1B,$1B,'5',$0D,'7(',0
+KsRollOne dc.b	$1B,$1B,'1',$0D,'2',$0D,'3',$0D,'4)',0
+KsRollDn dc.b	$1B,$1B,'1',$0D,'2',$0D,'3',$0D,'4))',0
+KsDeadKey dc.b	$1B,$1B,'1e2',0
+KsRPNKey dc.b	$11,'r',0
+KsSnap	dc.b	$14,$12,'1/0=','9999',$13,$1B,$1B,'2+3=',0
+SThirteen dc.b	'13',0
+SOct	dc.b	'1700',0
+X3C0	dc.b	$C0,$03,0,0,0,0,0,0
+SFive	dc.b	'5',0
+STwo	dc.b	'2',0
+SThree	dc.b	'3',0
+XOne	dc.b	0,0,0,0,0,0,0,$80,$FF,$3F	; 1.0, extended
+XTwo	dc.b	0,0,0,0,0,0,0,$80,$00,$40	; 2.0
+XThree	dc.b	0,0,0,0,0,0,0,$C0,$00,$40	; 3.0
+XFour	dc.b	0,0,0,0,0,0,0,$80,$01,$40	; 4.0
+SAddX	dc.b	'2+3 =',0
+SFourteen dc.b	'14',0
+SNaN	dc.b	'Not a number',0
+SFF	dc.b	'FF',0
+XFive	dc.b	0,0,0,0,0,0,0,$A0,$01,$40	; 5.0, extended
+
+MyID	dc.w	0
+MyDP	dc.w	0
+SaneDP	dc.w	0
+
+	INCLUDE	'stubs.aii'
+	INCLUDE	'engine.aii'
+	INCLUDE	'classic.aii'
+	INCLUDE	'math.aii'
+	INCLUDE	'fmt.aii'
+	INCLUDE	'int64.aii'
+	INCLUDE	'keymap.aii'
+	INCLUDE	'fit.aii'
+	INCLUDE	'layout.aii'
+	INCLUDE	'glyphs.aii'
+	INCLUDE	'runner.aii'
+	ENDP
+
+	END

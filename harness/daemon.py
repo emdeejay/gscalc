@@ -1,77 +1,46 @@
 """Keep one booted emulator around and run snippets in it.
 
     python3 -m harness.daemon serve &      # boots, opens the Calculator
-    python3 -m harness.daemon run 'print(p.display)'
+    python3 -m harness.daemon run 'print(probe().display)'
     python3 -m harness.daemon stop
-Snippets see: emu, shot, CalcProbe, probe() (cached CalcProbe).
+Snippets see: emu (the gstest.desktop.Desktop), shot, CalcProbe,
+probe() (a CalcProbe, made once).  The serving and sending are gstest's
+(gstest.daemon); this says what a snippet sees.
 """
-import contextlib
-import io
 import os
-import socket
 import sys
-import traceback
 from pathlib import Path
+
+if __package__ in (None, ""):                       # (run as a file, not with -m)
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    __package__ = "harness"
+
+from . import calc                                  # noqa: E402,F401  (checks for gstest)
+from gstest import daemon                           # noqa: E402
 
 SOCK = str(Path(os.environ.get("TMPDIR", "/tmp")) / "calc-daemon.sock")
 
 
-def serve():
-    from .session import open_calculator, shot
-    from .calc import CalcProbe
+def make():
+    from .calc import CalcProbe, open_calculator, shot
+
     emu = open_calculator()
-    env = {"emu": emu, "shot": lambda n: shot(emu, n), "CalcProbe": CalcProbe}
     cache = {}
 
     def probe():
         if "p" not in cache:
             cache["p"] = CalcProbe(emu)
         return cache["p"]
-    env["probe"] = probe
-    if os.path.exists(SOCK):
-        os.unlink(SOCK)
-    srv = socket.socket(socket.AF_UNIX)
-    srv.bind(SOCK)
-    srv.listen(1)
-    print("ready", flush=True)
-    try:
-        while True:
-            conn, _ = srv.accept()
-            code = b""
-            while not code.endswith(b"\0"):
-                chunk = conn.recv(65536)
-                if not chunk:
-                    break
-                code += chunk
-            code = code.rstrip(b"\0").decode()
-            if code == "__stop__":
-                conn.sendall(b"bye")
-                conn.close()
-                break
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-                try:
-                    exec(code, env)
-                except Exception:
-                    traceback.print_exc()
-            conn.sendall(out.getvalue().encode())
-            conn.close()
-    finally:
-        emu.close()
-        os.unlink(SOCK)
+    return {"emu": emu, "shot": lambda n: shot(emu, n), "CalcProbe": CalcProbe,
+            "probe": probe}, emu.close
+
+
+def serve():
+    daemon.serve(make, SOCK)
 
 
 def send(code):
-    s = socket.socket(socket.AF_UNIX)
-    s.connect(SOCK)
-    s.sendall(code.encode() + b"\0")
-    data = b""
-    while True:
-        chunk = s.recv(65536)
-        if not chunk:
-            break
-        data += chunk
-    return data.decode()
+    return daemon.send(code, SOCK)
 
 
 if __name__ == "__main__":
@@ -81,4 +50,4 @@ if __name__ == "__main__":
     elif cmd == "run":
         print(send(sys.argv[2]), end="")
     elif cmd == "stop":
-        print(send("__stop__"))
+        print(daemon.stop(SOCK))

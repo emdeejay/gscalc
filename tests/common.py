@@ -10,17 +10,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from harness.session import open_calculator, reopen, shot, DISK   # noqa: E402,F401
-from harness.calc import CalcProbe, Buttons, screen_bytes          # noqa: E402
-from harness.emu import EmuError                                   # noqa: E402
-from harness.trace import Syms, find_base                          # noqa: E402
+from harness.calc import (open_calculator, reopen, shot, DISK,     # noqa: E402,F401
+                          CalcProbe, Buttons, Syms, find_base, type_keys)
+from gstest.backend import PointerError                            # noqa: E402
+from gstest.screen import bytes_png                                # noqa: E402
 
 DEL = "\x7f"
 ESC = "\x1b"            # clears in every mode ("c" is a digit in hex)
-CMD = "\x11"            # Emu.type: hold Open-Apple for the next character
+CMD = "\x11"            # type_keys: hold Open-Apple for the next character
 COPY, PASTE = CMD + "c", CMD + "v"
 TOKEN = re.compile(r"\{([^}]*)\}|(.)", re.S)
-MODES = ("Basic", "Scientific", "Programmer")
+MODES = ("Basic", "Scientific", "Programmer", "Classic")
 BASES = {"HEX": 16, "DEC": 10, "OCT": 8}
 
 # 2nd-layer functions: the key that carries each
@@ -60,15 +60,15 @@ class Calc:
         return name.upper() in self.syms.by
 
     def frozen(self):
-        """One read of the NDA's memory serves every peek in the block
-        (see Emu.frozen): for reading much, not for waiting."""
-        return self.emu.frozen(self.syms.base, self.syms.offs[-1])
+        """One read of the NDA's memory serves every read in the block
+        (gstest's Memory.frozen): for reading much, not for waiting."""
+        return self.emu.memory.frozen(self.syms.base, self.syms.offs[-1])
 
     def word(self, name):
-        return self.emu.peek_word(self.syms.addr(name))
+        return self.emu.memory.word(self.syms.addr(name))
 
     def set_word(self, name, v):
-        self.emu.poke(self.syms.addr(name), bytes([v & 255, v >> 8]))
+        self.emu.memory.write(self.syms.addr(name), bytes([v & 255, v >> 8]))
 
     @property
     def display(self):
@@ -101,13 +101,31 @@ class Calc:
         out = []
         for i in range(count):
             line = (head - count + i) % 24
-            out.append(self.emu.peek(buf + 32 * line, 32).split(b"\0")[0].decode("mac_roman"))
+            out.append(self.emu.memory.read(buf + 32 * line, 32).split(b"\0")[0].decode("mac_roman"))
         return out
 
     def small_line(self):
         """The display's small line as last drawn (the expression; in
         RPN "y: " and the Y register)."""
-        return self.emu.peek(self.syms.addr("LastSmall"), 162).split(b"\0")[0].decode("mac_roman")
+        return self.emu.memory.read(self.syms.addr("LastSmall"), 162).split(b"\0")[0].decode("mac_roman")
+
+    def crash_state(self):
+        """Is the machine behind the window halted or crashed, as it
+        stands now?  -> None, or what is wrong.
+
+        A state that is read, not an event that is waited for: the NDA
+        counts a key as handled before it returns to the system, so a
+        machine can acknowledge its last key and then die with the right
+        display left in memory, and one more key to ask "still there?"
+        only moves the question to that key.  What dying looks like was
+        measured by putting the instruction at the NDA's run action:
+          BRK  the system monitor takes over on the text screen
+               (NEWVIDEO loses its super-hires bit); a system failure
+               message is drawn there too;
+          STP  the program counter stays where it is, sample after
+               sample, though the emulator's clock runs on.
+        The display read "2" throughout both."""
+        return self.emu.crash_state()
 
     # ---- input ---------------------------------------------------------
     def key(self, ch, cmd=False, expect=EV_KEY):
@@ -120,7 +138,7 @@ class Calc:
             before = self.p.done
         self.set_word("EvKind", 0)
         # (down and up are a frame apart as it is: no more waiting needed)
-        self.emu.type((CMD if cmd else "") + ch, hold=0.005, gap=0)
+        type_keys(self.emu, (CMD if cmd else "") + ch, hold=0.005, gap=0)
         self.p.wait_done(before)
         kind = self.word("EvKind")
         if kind not in (EV_KEY, EV_NOT_OURS, EV_REFUSED):
@@ -140,10 +158,10 @@ class Calc:
                 self.set_word("EvKind", 0)
                 self.b.click(label)
                 break
-            except EmuError:                      # (the pointer didn't settle)
+            except PointerError:                  # (the pointer didn't settle)
                 if attempt == 2:
                     raise
-                time.sleep(0.5)
+                self.emu.wait(0.5)
         if self.word("EvKind") != EV_BTN:
             raise AssertionError(f"click {label!r}: the NDA saw event kind {self.word('EvKind')}")
         return self.word("EvAct")
@@ -198,6 +216,8 @@ class Calc:
     def reset(self, mode="Basic", rpn=False):
         """A known state: `mode`, decimal, degrees, first layer, memory
         clear, separators on, tape off, nothing entered."""
+        if self.mode == MODES.index("Classic"):
+            self.key("1", cmd=True)           # (Classic takes none of the keys below)
         if self.word("ErrFlag") or self.word("Entering"):
             self.clear()
         sci_work = self.word("Second") or self.word("RadMode") or self.word("MemFlag")
@@ -222,13 +242,13 @@ class Calc:
             self.key("t", cmd=True)
         want = MODES.index(mode)
         if self.mode != want:
-            self.key("123"[want], cmd=True)
+            self.key("1234"[want], cmd=True)
         self.clear()
         st = {n: self.word(n) for n in ("Mode", "Base", "RPNOn", "SepOn", "TapeOn", "Second",
                                          "RadMode", "MemFlag", "ErrFlag", "Entering", "VSP", "OSP")}
         ok = {"Mode": want, "Base": 10, "RPNOn": int(rpn), "SepOn": 1, "TapeOn": 0, "Second": 0,
               "RadMode": 0, "MemFlag": 0, "ErrFlag": 0, "Entering": 0, "VSP": 0, "OSP": 0}
-        if st != ok or self.display != "0":
+        if st != ok or self.display != ("0." if mode == "Classic" else "0"):
             raise AssertionError(f"reset left {st}, display {self.display!r}")
 
     def set_scrap(self, text):
@@ -247,11 +267,11 @@ class Calc:
         self.keys("1" * len(text))
         self.key("c", cmd=True)
         self.key("v", cmd=True)
-        h = self.emu.peek_long(self.syms.addr("ScrapH")) & 0xFFFFFF
-        ptr = self.emu.peek_long(h) & 0xFFFFFF
-        if self.emu.peek(ptr, len(text)) != b"1" * len(text):
+        h = self.emu.memory.long(self.syms.addr("ScrapH")) & 0xFFFFFF
+        ptr = self.emu.memory.long(h) & 0xFFFFFF
+        if self.emu.memory.read(ptr, len(text)) != b"1" * len(text):
             raise AssertionError("the scrap isn't where ScrapH says")
-        self.emu.poke(ptr, text)
+        self.emu.memory.write(ptr, text)
         self.clear()
         self.click({16: "HEX", 10: "DEC", 8: "OCT"}[base])
         if mode != 2:
@@ -267,8 +287,8 @@ class Calc:
         """Wait until a typed key's highlight has been released."""
         t0 = time.monotonic()
         while self.word("Flashing") and time.monotonic() - t0 < timeout:
-            time.sleep(0.05)
-        time.sleep(0.1)
+            self.emu.wait(0.05)
+        self.emu.wait(0.1)
 
     def settled(self, timeout=60, quiet=True):
         """Wait until the NDA has no idle work left.  When idle it draws
@@ -284,40 +304,41 @@ class Calc:
         while time.monotonic() - t0 < timeout:
             with self.frozen():
                 m = self.word("Mode")
-                v = self.emu.peek(a, 6)
+                v = self.emu.memory.read(a, 6)
                 busy = self.word("PreBusy")
             todo = [i for i in range(3) if i != m and not (v[2 * i] | v[2 * i + 1])
-                    and not (self.screen == 320 and i == 1)]
+                    and not (self.screen == 320 and i == 1)
+                    and not (m == 3 and i == 0)]     # (Classic has Basic's canvas)
             # (not drawing, and nothing left to draw: so none can begin)
             if not busy and not todo:
                 return
-            time.sleep(0.05)
+            self.emu.wait(0.05)
         raise AssertionError("idle drawing never finished")
 
     def grab(self):
         """The window's content, as screen bytes (pointer parked on the
         menu bar, typed-key highlight released)."""
         self.settled()
-        self.emu.mouse_to(600 if self.screen == 640 else 300, 4)
-        time.sleep(0.15)
+        self.emu.mouse.move(600 if self.screen == 640 else 300, 4)
+        self.emu.wait(0.15)
         h0, v0 = self.origin()
         f = 1 if self.screen == 640 else 2
         w, h = self.word("WinW"), self.word("WinH")
-        return screen_bytes(self.emu, h0 * f, v0, h0 * f + w, v0 + h)
+        return self.emu.screen_bytes(h0 * f, v0, h0 * f + w, v0 + h)
 
     def display_pixels(self):
         self.settled()
-        self.emu.mouse_to(600 if self.screen == 640 else 300, 4)
-        time.sleep(0.15)
+        self.emu.mouse.move(600 if self.screen == 640 else 300, 4)
+        self.emu.wait(0.15)
         h0, v0 = self.origin()
         f = 1 if self.screen == 640 else 2
-        return screen_bytes(self.emu, h0 * f + 8, v0 + 13, h0 * f + self.word("BaseW") - 8, v0 + 46)
+        return self.emu.screen_bytes(h0 * f + 8, v0 + 13, h0 * f + self.word("BaseW") - 8, v0 + 46)
 
     def invalidate(self):
         """Forget every canvas: the next redraw is from scratch."""
         self.set_word("CanValid", 0)
         a = self.syms.addr("CanValM")
-        self.emu.poke(a, bytes(6))
+        self.emu.memory.write(a, bytes(6))
 
     def redrawn(self):
         """The window's pixels after a redraw from scratch (the
@@ -347,32 +368,17 @@ class Calc:
     def save_diff(self, path):
         """Write the last check_screen difference as a grey PNG: the
         screen as it was, above the same redrawn from scratch."""
-        import struct
-        import zlib
         a, b, w = self.last_diff
-        h = len(a) // w
-        rows = bytearray()
-        for img in (a, bytes([0x66]) * (4 * w), b):
-            for y in range(len(img) // w):
-                rows.append(0)
-                for byte in img[y * w:(y + 1) * w]:
-                    rows += bytes(((byte >> sh) & 3) * 85 for sh in (6, 4, 2, 0))
-
-        def chunk(kind, data):
-            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
-        Path(path).write_bytes(b"\x89PNG\r\n\x1a\n"
-                               + chunk(b"IHDR", struct.pack(">IIBBBBB", w * 4, 2 * h + 4, 8, 0, 0, 0, 0))
-                               + chunk(b"IDAT", zlib.compress(bytes(rows))) + chunk(b"IEND", b""))
+        bytes_png(path, (a, b), w)
 
     # ---- invariants ----------------------------------------------------
     def snapshot(self):
         end = self.syms.base + self.syms.offs[-1]
-        self.image = self.emu.peek_ram(self.syms.base, end - self.syms.base)
+        self.image = self.emu.memory.read_ram(self.syms.base, end - self.syms.base)
 
     def changed_labels(self):
         """Labels whose bytes differ from the snapshot."""
-        now = self.emu.peek_ram(self.syms.base, len(self.image))
+        now = self.emu.memory.read_ram(self.syms.base, len(self.image))
         out = set()
         for i, (x, y) in enumerate(zip(self.image, now)):
             if x != y:
@@ -415,11 +421,11 @@ class Calc:
         if not err:
             if mode == 2:
                 need(bool(INT_RE[base].match(d)), f"display {d!r} in base {base}")
-                need(self.word("XReg") is not None and self.emu.peek_word(self.syms.addr("XReg") + 8) == 0,
+                need(self.word("XReg") is not None and self.emu.memory.word(self.syms.addr("XReg") + 8) == 0,
                      "Programmer X has a high word")
             else:
                 need(bool((ENTRY_RE if w("Entering") else FLOAT_RE).match(d)), f"display {d!r}")
-                need(self.emu.peek_word(self.syms.addr("XReg") + 8) & 0x7FFF != 0x7FFF,
+                need(self.emu.memory.word(self.syms.addr("XReg") + 8) & 0x7FFF != 0x7FFF,
                      "X is NaN/infinite without the error state")
         if self.has("DispClip"):
             need(w("DispClip") == 0, f"display {d!r} drawn clipped")
@@ -441,7 +447,7 @@ class Calc:
         p = self.syms.addr(name)
         out = []
         while True:
-            rec = self.emu.peek(p, 18)
+            rec = self.emu.memory.read(p, 18)
             v = [int.from_bytes(rec[i:i + 2], "little") for i in range(0, 18, 2)]
             if v[0] == 0xFFFF:
                 return out
@@ -458,7 +464,7 @@ class Calc:
         p = self.syms.addr(name)
         out = []
         while True:
-            ch, act, mask = (self.emu.peek_word(p + i) for i in (0, 2, 4))
+            ch, act, mask = (self.emu.memory.word(p + i) for i in (0, 2, 4))
             if ch == 0:
                 return out
             out.append((chr(ch), mask))

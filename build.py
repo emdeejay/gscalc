@@ -14,6 +14,11 @@ MPW makefile runner), then optionally package a bootable test disk.
                                   #    .shk (ShrinkIt) and .po (800K ProDOS
                                   #    disk): the NDA and a ReadMe, nothing
                                   #    of Apple's
+    python3 build.py --console    # ...and build/CalcTest, the console test
+                                  #    target (test/), with build/calctest.map
+                                  #    and build/calctest.po: a minimal
+                                  #    System 6.0.1 disk that boots into it
+                                  #    (needs gstest: requirements-test.txt)
     python3 build.py --disk320    # ...and build/calc320.po: the same disk
                                   #    with Host320 (tests/host320), a
                                   #    320-mode desktop, as System/Start;
@@ -59,6 +64,28 @@ def find_gsasm(fatal: bool = True):
     if fatal:
         sys.exit(f"build.py: {old or 'gsasm not found -- '}{GSASM_HOW}")
     return None
+
+
+def gstest_status():
+    """-> (the gstest package's version, "") if it is installed and is
+    one this project can use, else (None, what is wrong and what to
+    do).  The rules are harness/gstestdep.py's."""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    from harness.gstestdep import need_gstest, GstestProblem
+    try:
+        return need_gstest().__version__, ""
+    except GstestProblem as e:
+        return None, str(e)
+
+
+def find_gstest(fatal: bool = True):
+    """The gstest package's version, or None (or, if fatal, exit saying
+    why not)."""
+    version, why = gstest_status()
+    if version is None and fatal:
+        sys.exit(f"build.py: {why}")
+    return version
 
 
 def find_includes(fatal: bool = True):
@@ -109,15 +136,26 @@ def check() -> int:
     have = all((disks / n).exists() for n in names)
     row("System 6.0.1 disk images", have, disks if have else "set SYS601_DISKS (needs " + ", ".join(names) + ")",
         "--disk")
-    gs2 = Path(os.environ.get("GS2_BIN") or os.path.expanduser("~/src/gssquared/build/GSSquared"))
-    row("GSSquared", gs2.exists(), gs2 if gs2.exists() else "set GS2_BIN (see README, Testing)", "tests")
-    if gs2.exists():
-        root = Path(os.environ.get("GS2_ROOT") or gs2.resolve().parent.parent)
-        client = root / "clients" / "python" / "src" / "gs2debug"
-        mouse = client.is_dir() and any("mouse_event" in f.read_text(errors="replace")
-                                        for f in client.glob("*.py"))
-        row("  its debug client, with MOUSEEVENT", mouse,
-            client if mouse else "apply harness/gssquared-mouseevent.patch (or set GS2_ROOT)", "tests")
+    gs2 = Path(os.environ["GS2_BIN"]) if os.environ.get("GS2_BIN") else None
+    gt, why = gstest_status()
+    row("gstest", bool(gt), f"installed package, {gt}" if gt else why, "--console, tests")
+    row("GSSquared", bool(gs2 and gs2.exists()),
+        gs2 if gs2 and gs2.exists() else "set GS2_BIN to its binary (see README, The emulator)", "tests")
+    if gs2 and gs2.exists():
+        # (gstest is what talks to the emulator: it is asked what this one can do)
+        mouse, detail = False, "gstest (above) is needed to look"
+        if gt:
+            from gstest.backend import BackendError
+            from gstest.backends import gssquared
+            try:
+                client = gssquared.load_client(gs2)
+                mouse = all(hasattr(client.Client, m) for m in gssquared.MOUSE_CLIENT)
+                detail = (Path(client.__file__).parent if mouse else
+                          "build GSSquared with MOUSEEVENT (gstest's README, The desktop driver), "
+                          "or set GS2_ROOT")
+            except BackendError as e:
+                detail = str(e)
+        row("  its debug client, with MOUSEEVENT", mouse, detail, "tests")
         roms = [gs2.parent / "resources", gs2.parent.parent / "share" / "GSSquared"]
         rom = next((r / "roms" / "apple2gs_rom3" / "main.rom" for r in roms
                     if (r / "roms" / "apple2gs_rom3" / "main.rom").exists()), None)
@@ -132,17 +170,20 @@ def check() -> int:
     return 0 if all(r[1] for r in rows) else 1
 
 
-def gsmake(defines=(), quiet=False, makefile=None) -> None:
+def gsmake(defines=(), quiet=False, makefile=None, targets=(), include=()) -> None:
     gs = find_gsasm()
     asm_inc, rez_inc = find_includes()
     if isinstance(gs, Path) and str(gs) not in sys.path:
         sys.path.insert(0, str(gs))
     from gsasm import mpwmake
     argv = ["-C", str(HERE), "-I", str(asm_inc), "-I", str(rez_inc)]
+    for d in include:
+        argv += ["-I", str(d)]
     if makefile:
         argv += ["-f", str(makefile)]
     for d in defines:
         argv += ["-D", d]
+    argv += list(targets)
     (HERE / "build" / "obj").mkdir(parents=True, exist_ok=True)
     rc = mpwmake.main(argv)
     if rc:
@@ -180,11 +221,50 @@ def build(defines=(), disk: bool = False, disk_path: str | None = None,
     return data, rsrc
 
 
+def console(disk: bool = True):
+    """build/CalcTest: the console test target, its label map, and
+    (unless disk=False) a disk that boots into it.  The guest runner it
+    is assembled with, the checks, the map and the disk are gstest's."""
+    find_gstest()
+    gs = find_gsasm()
+    if isinstance(gs, Path) and str(gs) not in sys.path:
+        sys.path.insert(0, str(gs))              # (the gsasm gstest assembles with is ours)
+    from gstest import guestbuild
+    src = HERE / "test" / "calctest.aii"
+    apple = [str(d) for d in find_includes()]
+    try:
+        guestbuild.check(src, include_dirs=[HERE / "src"], system_dirs=apple)
+        runner = guestbuild.guest_dir()
+        gsmake(targets=(":build:CalcTest",), include=(runner,))
+        guestbuild.write_map(HERE / "build" / "calctest.map",
+                             guestbuild.labels(src, "CALCTEST", include_dirs=[HERE / "src", *apple]))
+    except guestbuild.GuestBuildError as e:
+        sys.exit(f"build.py: {e}")
+    data = (HERE / "build" / "CalcTest").read_bytes()
+    print(f"CalcTest: {len(data)} bytes")
+    if disk:
+        sys.path.insert(0, str(HERE))
+        from harness.disk import GOLDEN          # (which also finds a2til, for gstest's builder)
+        from gstest.assets import AssetError
+        from gstest.images import ImageError, build_system_image
+        try:
+            # The system disk this project already uses, if it is there
+            # ($SYS601_DISKS, or gsasm's ref/); else wherever gstest
+            # keeps its own ($GSTEST_ASSETS).
+            p = build_system_image(str(HERE / "build" / "calctest.po"), start=data,
+                                   system=str(GOLDEN) if GOLDEN.exists() else None)
+        except (ImageError, AssetError) as e:
+            sys.exit(f"build.py: {e}")
+        print(f"console test disk: {p}")
+    return data
+
+
 README_TXT = """Calculator {version}
 An Apple IIgs New Desk Accessory for GS/OS System 6
 
 Basic, Scientific and Programmer modes, RPN, a paper tape, copy and
 paste, and keyboard entry, after the present-day macOS Calculator.
+Classic mode is Apple's own decimal Calculator, key for key.
 
 To install: copy Calculator into the System/Desk.Accs folder of your
 boot disk (in the Finder, drag it there) and restart. It is then in
@@ -246,6 +326,8 @@ def main(argv=None):
     ap.add_argument("-D", dest="defines", action="append", default=[])
     ap.add_argument("--disk", action="store_true")
     ap.add_argument("--disk320", action="store_true")
+    ap.add_argument("--console", action="store_true",
+                    help="also build the console test target and its boot disk")
     ap.add_argument("--no-fonts", action="store_true")
     ap.add_argument("--release", action="store_true",
                     help="also write the downloads: build/release/Calc.<version>.shk and .po")
@@ -254,7 +336,14 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.check:
         sys.exit(check())
+    if args.console:
+        # Before anything else is looked for: an environment whose gstest is
+        # stale may well lack gsasm too (gstest's install brings it), and
+        # "gsasm not found" would then hide the one thing to do about both.
+        find_gstest()
     data, rsrc = build(args.defines, args.disk, fonts=not args.no_fonts, disk320=args.disk320)
+    if args.console:
+        console()
     if args.release:
         if args.defines:
             sys.exit("build.py: --release builds without -D defines")

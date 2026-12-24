@@ -1,0 +1,125 @@
+*	keymap.aii -- which key does what: the keyboard's characters to
+*	the engine's action codes (equates.aii), by mode.  The window code
+*	(draw.aii HandleKey) and the console test target (test/) both go
+*	through MapKey, so a typed character means the same to both.
+
+* MapKey: A = the character (7 bits), X = nonzero with the Command
+* key held.  -> C clear and A = the action; C set = not one of ours.
+MapKey	sta	<dpCh
+	txa
+	beq	@plain
+	ldx	#CmdKeys
+	jmp	LookupKey
+@plain	lda	Mode
+	cmp	#mProg
+	bne	@noHex
+	lda	<dpCh			; hex digits a-f in Programmer
+	jsr	CharDigit
+	bcc	@act
+@noHex	lda	<dpCh
+	cmp	#'0'
+	bcc	@tab
+	cmp	#'9'+1
+	bcs	@tab
+	sec
+	sbc	#'0'
+	bra	@act
+@tab	ldx	#PlainKeys
+	jsr	LookupKey
+	bcs	@no
+	cmp	#kLParen		; Basic has no brackets: ( and ) are
+	beq	@par			; RPN's swap and roll there
+	cmp	#kRParen
+	bne	@act
+@par	ldx	Mode
+	bne	@act
+	ldx	RPNOn
+	beq	@no
+@act	clc
+	rts
+@no	sec
+	rts
+
+* LookupKey: X = table of (char, action, mode mask) -> A = action.
+LookupKey
+@l	lda	|0,x
+	beq	@no
+	cmp	<dpCh
+	bne	@nx
+	lda	|4,x			; mode mask: bit per mode
+	ldy	Mode
+@m	dey
+	bmi	@mt
+	lsr	a
+	bra	@m
+@mt	lsr	a
+	bcc	@nx
+	lda	|2,x
+	clc
+	rts
+@nx	txa
+	clc
+	adc	#6
+	tax
+	bra	@l
+@no	sec
+	rts
+
+MB	EQU	1			; mode masks
+MS	EQU	2
+MP	EQU	4
+MA	EQU	7
+MF	EQU	3			; float modes
+MC	EQU	8			; Classic: Apple's keys and no others
+MX	EQU	15			; every mode
+
+CmdKeys	dc.w	'1',kModeBasic,MX
+	dc.w	'2',kModeSci,MX
+	dc.w	'3',kModeProg,MX
+	dc.w	'4',kModeClassic,MX
+	dc.w	'r',kRPN,MA
+	dc.w	'R',kRPN,MA
+	dc.w	't',kTape,MA
+	dc.w	'T',kTape,MA
+	dc.w	',',kSep,MA
+	dc.w	'c',kCopy,MA
+	dc.w	'C',kCopy,MA
+	dc.w	'v',kPaste,MA
+	dc.w	'V',kPaste,MA
+	dc.w	0
+
+PlainKeys
+	dc.w	'.',kDot,MF+MC
+	dc.w	'+',kAdd,MX
+	dc.w	'-',kSub,MX
+	dc.w	'*',kMul,MX
+	dc.w	'x',kMul,MA
+	dc.w	'X',kMul,MA
+	dc.w	'/',kDiv,MX
+	dc.w	'=',kEq,MX
+	dc.w	$0D,kEq,MX
+	dc.w	$03,kEq,MA		; (keypad enter on some keyboards)
+	dc.w	$1B,kAC,MX
+	dc.w	$7F,kBack,MA
+	dc.w	$08,kBack,MA
+	dc.w	'(',kLParen,MA		; (Basic: RPN's swap and roll only)
+	dc.w	')',kRParen,MA
+	dc.w	'%',kPct,MF
+	dc.w	'%',kMod,MP
+	dc.w	'^',kPow,MS
+	dc.w	'!',kFact,MS
+	dc.w	'e',kEE,MS
+	dc.w	'E',kEE,MS
+	dc.w	'p',kPi,MS
+	dc.w	'n',kNeg,MA
+	dc.w	'_',kNeg,MA
+	dc.w	'c',kAC,MF
+	dc.w	'C',kAC,MF
+	dc.w	'&',kAnd,MP
+	dc.w	'|',kOr,MP
+	dc.w	'~',kOnes,MP
+	dc.w	'<',kShl1,MP
+	dc.w	'>',kShr1,MP
+	dc.w	'h',kHex,MP
+	dc.w	'o',kOct,MP
+	dc.w	0

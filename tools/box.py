@@ -15,8 +15,8 @@ screenshots to build/shots/.
 
     GSCALC_BOX       the ssh host (or put it in the file .box-host)
     GSCALC_BOX_DIR   directory on the box (default gscalc, in $HOME)
-    GS2_SRC          for `setup`: a GSSquared checkout with the
-                     MOUSEEVENT patch applied and your ROMs in
+    GS2_SRC          for `setup`: a GSSquared checkout at its release
+                     1.2.0 (c4f451bb) or later and your ROMs in
                      build/resources/roms
 
 The box needs python3 (3.10+), cmake, ninja, a C++ compiler, rsync and
@@ -24,6 +24,13 @@ the libraries SDL builds against (on Debian: libasound2-dev libpulse-dev
 libudev-dev libx11-dev libwayland-dev libgl-dev).  Everything stays
 under GSCALC_BOX_DIR; `setup` installs no system packages (the one
 header set usually missing, libcurl's, is unpacked beside the source).
+
+Not yet brought up to gstest (a follow-up): the tests now need gstest
+(requirements-test.txt), and `setup` does not install it on the box,
+nor do `run` and `all` copy that file or use anything but the box's
+bare python3.  On a box with no gstest the suites stop at once and say
+so (harness/gstestdep.py); install requirements-test.txt into that
+python3 yourself until this is done.
 """
 import os
 import shlex
@@ -73,7 +80,7 @@ def fetch_shots():
 def setup():
     src = os.environ.get("GS2_SRC")
     if not src or not (Path(src) / "CMakeLists.txt").exists():
-        sys.exit("set GS2_SRC to a GSSquared checkout (with the MOUSEEVENT patch)")
+        sys.exit("set GS2_SRC to a GSSquared checkout at its release 1.2.0 (c4f451bb) or later")
     roms = Path(src) / "build" / "resources" / "roms" / "apple2gs_rom3" / "main.rom"
     if not roms.exists():
         sys.exit(f"no ROM 03 image at {roms}")

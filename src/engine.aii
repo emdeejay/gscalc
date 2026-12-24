@@ -68,6 +68,7 @@ ResetAll
 	stz	TapeHead
 	inc	TapeSerial
 	jsr	InitConsts
+	jsr	ClsClear		; (classic.aii)
 	jsr	ClearAll
 	rts
 
@@ -109,6 +110,11 @@ ClearKeepX
 * ==================================================================
 DoKeyAction
 	sta	<dpOp
+	ldx	Mode			; Classic is a calculator of its own
+	cpx	#mClassic		; (classic.aii)
+	bne	@ours
+	jmp	ClassicKey
+@ours
 	cmp	#kEE+1			; a digit the base hasn't, a point in
 	bcs	@valid			; Programmer: nothing happens (not
 	jsr	EntryOK			; even to what the last key left; a
@@ -368,6 +374,7 @@ CtlTable
 	dc.w	SepKey			; 101
 	dc.w	CopyKey			; 102
 	dc.w	PasteKey		; 103
+	dc.w	ModeClsKey		; 104
 NoKey	rts
 
 * ==================================================================
@@ -1462,9 +1469,15 @@ PctKey
 	lda	Mode
 	cmp	#mProg
 	beq	@out
-	lda	#PctName
-	jsr	WrapOperand
-	lda	RPNOn
+	jsr	OperandText		; "10%", as the key has it
+	lda	#PctStr
+	jsr	OperAddStr
+	lda	EqDone			; a percentage of a result: the sum
+	beq	@1			; that gave it is over, as it is for
+	stz	EqDone			; a function of one
+	stz	ExprLen
+	stz	ExprBuf
+@1	lda	RPNOn
 	bne	@ofY
 	ldx	OSP			; a percentage of the pending addend
 	beq	@plain
@@ -1630,6 +1643,9 @@ ModeBasicKey
 ModeSciKey
 	lda	#mSci
 	bra	SwitchMode
+ModeClsKey
+	lda	#mClassic
+	bra	SwitchMode
 ModeProgKey
 	lda	#mProg
 SwitchMode				; A = new mode
@@ -1637,7 +1653,11 @@ SwitchMode				; A = new mode
 	bne	@chg
 	rts
 @chg	sta	<dpTmp4
-	stz	Entering
+	lda	Mode
+	cmp	#mClassic
+	bne	@notCls
+	jsr	ClsLeave		; Classic's number -> X (classic.aii)
+@notCls	stz	Entering
 	lda	ErrFlag
 	beq	@ok
 	ldy	#XReg
@@ -1657,7 +1677,11 @@ SwitchMode				; A = new mode
 	jsr	ClearKeepX
 	lda	#1
 	sta	LiftOK
-	jmp	ResizeWindow
+	lda	Mode
+	cmp	#mClassic
+	bne	@size
+	jsr	ClsEnter		; X -> Classic's number
+@size	jmp	ResizeWindow
 
 FloatXToInt
 	lda	XReg+8			; NaN/inf -> 0
@@ -1881,9 +1905,36 @@ ExprShift
 @out	rts
 ShK	dc.w	0
 
-OperAddStr
+OperAddStr				; A = C string to append
 	sta	<dpStr
-	ldx	OperLen
+	ldy	#0			; no room: the operand's oldest text
+@n	lda	(dpStr),y		; makes way, as the expression's does
+	and	#$00FF			; (what is added last, a "%" or a ")",
+	beq	@nd			; is what must show)
+	iny
+	bra	@n
+@nd	tya
+	clc
+	adc	OperLen
+	cmp	#ExprMax
+	bcc	@fit
+	sbc	#ExprMax-1
+	cmp	OperLen
+	bcc	@k
+	lda	OperLen
+@k	tax
+	ldy	#0
+@mv	cpx	OperLen
+	bcs	@md
+	Short8
+	lda	OperBuf,x
+	sta	OperBuf,y
+	Long16
+	inx
+	iny
+	bra	@mv
+@md	sty	OperLen
+@fit	ldx	OperLen
 	ldy	#0
 @l	lda	(dpStr),y
 	and	#$00FF
@@ -2046,8 +2097,8 @@ SymAnd	dc.b	' AND ',0
 SymOr	dc.b	' OR ',0
 SymXor	dc.b	' XOR ',0
 SymNor	dc.b	' NOR ',0
-SymShl	dc.b	'<<',0
-SymShr	dc.b	'>>',0
+SymShl	dc.b	$C7,0			; (the keys' guillemets)
+SymShr	dc.b	$C8,0
 SymMod	dc.b	' mod ',0
 
 * function names for the expression line, by kFirstUn..kLastUn
@@ -2088,8 +2139,7 @@ NOnes	dc.b	'not(',0
 NBSwap	dc.b	'bswap(',0
 NWSwap	dc.b	'wswap(',0
 NegName	dc.b	'-(',0
-PctName	dc.b	'pct(',0
-PiName	dc.b	'pi',0
+PiName	dc.b	$B9,0			; (pi, as on its key)
 EName	dc.b	'e',0
 OpenStr	dc.b	'(',0
 CloseStr	dc.b	')',0

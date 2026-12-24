@@ -2,8 +2,8 @@
 """Drive the Calculator NDA in GSSquared and check what it displays.
 
 Needs build/calc.po and build/calc.map (python3 build.py --disk) and
-GS2_BIN pointing at a GSSquared built with
-harness/gssquared-mouseevent.patch (see the README).
+GS2_BIN pointing at a GSSquared built with MOUSEEVENT (see the README,
+The emulator).
 
     python3 tests/test_calc.py [-k substring]
 
@@ -17,17 +17,15 @@ and click waits until the NDA has handled it before the next one.
 """
 import re
 import sys
-import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from harness.session import open_calculator, reopen, shot  # noqa: E402
-from harness.calc import CalcProbe, Buttons, screen_bytes  # noqa: E402
-from harness.trace import Syms, find_base                  # noqa: E402
+from harness.calc import (open_calculator, reopen, shot,   # noqa: E402
+                          CalcProbe, Buttons, Syms, find_base, type_keys)
 
 DEL = "\x7f"
 ESC = "\x1b"            # clears in every mode ("c" is a digit in hex)
-CMD = "\x11"            # Emu.type: hold Open-Apple for the next character
+CMD = "\x11"            # type_keys: hold Open-Apple for the next character
 COPY, PASTE = CMD + "c", CMD + "v"
 
 # (name, script, expected display[, expected expression line])
@@ -175,6 +173,25 @@ CASES = [
     ("rpn-chain", "3\r4\r5*+", "23"),
     ("rpn-sub-order", "10\r4-", "6"),
     ("rpn-off", "!{RPN}{AC}{AC}2+3=", "5"),
+    # ---- Classic: Apple's Calculator (tests/test_console.py -k classic has the arithmetic) ----
+    ("to-classic", "!{Mode>Classic}", " 5."),                    # the number goes along
+    ("classic-immediate", "!" + ESC + "2+3*4=", " 20."),         # no precedence
+    ("classic-typed", "!" + ESC + "1..2", "1.2"),
+    ("classic-dead-keys", "!" + ESC + "5%n" + DEL + "c(x", "5"),
+    ("classic-dead-cmd", "!" + CMD + "t" + CMD + "r" + CMD + "," + COPY + PASTE, "5"),
+    ("classic-click", "!{Clr}{7}{*}{8}{=}", " 56."),
+    ("classic-dead-then-eq", "!" + ESC + "2+3=c=", " 5."),       # as Apple's: not 8
+    ("classic-copy-then-eq", "!" + ESC + "8/" + COPY + "=", " 1."),
+    ("classic-lone-point", "!" + ESC + ".=", "Not a number"),
+    ("classic-reciprocal", "!" + ESC + "8/=", " .125"),
+    ("classic-infinity", "!" + ESC + "1/0=", "Infinity"),
+    ("classic-carries-on", "!+1=", "Infinity"),
+    ("classic-leave-inf", "!{Mode>Basic}", "0"),                 # as an error is cleared
+    ("classic-by-key", "!12.5" + CMD + "4", " 12.5"),
+    ("classic-leave-typed", "!" + ESC + "3.25" + CMD + "2", "3.25"),
+    ("classic-from-prog", "!" + CMD + "3{HEX}ff" + CMD + "4", " 255."),
+    ("classic-to-prog", "!" + CMD + "3", "FF"),
+    ("classic-out", "!{DEC}{Mode>Classic}{Mode>Basic}", "255"),
 ]
 
 TOKEN = re.compile(r"\{([^}]*)\}|(.)", re.S)
@@ -193,7 +210,7 @@ def run_script(p, b, script):
             held = CMD
         else:
             before = p.done
-            p.emu.type(held + ch)
+            type_keys(p.emu, held + ch)
             p.wait_done(before)
             held = ""
 
@@ -202,7 +219,7 @@ def _window(b, syms):
     """Global (left, top) of the window's content, and its BaseW, WinW,
     WinH."""
     h0, v0 = b.origin()
-    w = [b.emu.peek_word(syms.addr(n)) for n in ("BaseW", "WinW", "WinH")]
+    w = [b.emu.memory.word(syms.addr(n)) for n in ("BaseW", "WinW", "WinH")]
     return h0, v0, *w
 
 
@@ -215,7 +232,7 @@ def check_display_drawn(emu, p, b, syms):
     for ch in "81":
         p.keys(ESC + ESC + ch)
         p.settle(quiet=2)
-        got[ch] = screen_bytes(emu, *area)
+        got[ch] = emu.screen_bytes(*area)
     ok = got["8"] != got["1"] and any(got["8"])
     return ok, "digits drawn in the display" if ok else "display pixels don't change"
 
@@ -226,7 +243,7 @@ def check_indicators(emu, p, b, syms):
     run_script(p, b, "{Mode>Programmer}")
     run_script(p, b, "{DEC}{RPN}5\r")
     p.settle(quiet=2)
-    flags = emu.peek_word(syms.addr("LastFlags"))   # (as last drawn)
+    flags = emu.memory.word(syms.addr("LastFlags"))   # (as last drawn)
     run_script(p, b, "{RPN}")
     return flags == 0, f"indicator flags {flags} (want 0)"
 
@@ -243,13 +260,13 @@ def check_tape_redrawn(emu, p, b, syms):
     if ww <= base:
         return False, "the tape didn't open"
     area = (h0 + base, v0 + 13, h0 + ww - 8, v0 + wh - 5)
-    before = screen_bytes(emu, *area)
+    before = emu.screen_bytes(*area)
     run_script(p, b, "{Mode>Programmer}{DEC}")     # (Scientific + tape is too wide
     for _ in range(12):                              # to keep the window still:
         run_script(p, b, "7*7=")                     # it would redraw anyway)
     run_script(p, b, "{Mode>Basic}")
     p.settle(quiet=2)
-    after = screen_bytes(emu, *area)
+    after = emu.screen_bytes(*area)
     run_script(p, b, "{Tape}")
     ok = before != after
     return ok, "tape redrawn" if ok else "Basic shows its old tape"
@@ -266,8 +283,8 @@ def check_paste_refused(emu, p, b, syms):
                        ("0xFF", "56"), (" 12\r", "12"), ("-1,234.5", "-1,234.5")]:
         p.keys(ESC + ESC)
         run_script(p, b, "1" * len(text) + COPY + PASTE)
-        h = emu.peek_long(syms.addr("ScrapH")) & 0xFFFFFF
-        emu.poke(emu.peek_long(h) & 0xFFFFFF, text.encode())
+        h = emu.memory.long(syms.addr("ScrapH")) & 0xFFFFFF
+        emu.memory.write(emu.memory.long(h) & 0xFFFFFF, text.encode())
         p.keys(ESC + ESC)
         run_script(p, b, "5" + PASTE)
         if want == "56":
@@ -286,7 +303,7 @@ def check_prog_fits(emu, p, b, syms):
         p.keys(ESC + ESC)
         run_script(p, b, script)
         p.settle(quiet=2)
-        x = emu.peek_word(syms.addr("LastX"))
+        x = emu.memory.word(syms.addr("LastX"))
         if x <= 8:
             bad.append(f"{p.display!r} starts at {x}")
     run_script(p, b, "{DEC}")
@@ -297,13 +314,13 @@ def check_tape_lines(emu, p, b, syms):
     """"=" on a lone function goes on the tape, and an expression too long
     for a tape line keeps its end ("...", then the "=")."""
     run_script(p, b, "{Mode>Scientific}" + ESC + ESC)
-    t0 = emu.peek_word(syms.addr("TapeSerial"))
+    t0 = emu.memory.word(syms.addr("TapeSerial"))
     run_script(p, b, "2{sqrt}=")
-    added = emu.peek_word(syms.addr("TapeSerial")) - t0
+    added = emu.memory.word(syms.addr("TapeSerial")) - t0
     run_script(p, b, ESC + ESC + "1111111111111111+1111111111111111=")
-    head = emu.peek_word(syms.addr("TapeHead"))
+    head = emu.memory.word(syms.addr("TapeHead"))
     line = (head - 2) % 24
-    text = emu.peek(syms.addr("TapeBuf") + 32 * line, 32).split(b"\0")[0].decode()
+    text = emu.memory.read(syms.addr("TapeBuf") + 32 * line, 32).split(b"\0")[0].decode()
     ok = added == 2 and text.startswith("...") and text.endswith(" =")
     return ok, f"sqrt added {added} lines; long line {text!r}"
 
@@ -313,18 +330,152 @@ def check_reopen_on_screen(emu, p, b, syms):
     is kept on the screen."""
     run_script(p, b, "{Mode>Scientific}" + CMD + "t")
     h0, v0 = b.origin()
-    emu.click(h0 + 16, v0 - 8)                           # the close box
-    time.sleep(1.5)
+    emu.mouse.click(h0 + 16, v0 - 8)                           # the close box
+    emu.wait(1.5)
     reopen(emu)
-    time.sleep(1.5)
+    emu.wait(1.5)
     h0, v0 = b.origin()
-    right = h0 + emu.peek_word(syms.addr("WinW"))
+    right = h0 + emu.memory.word(syms.addr("WinW"))
     run_script(p, b, CMD + "t")
     return right <= 640, f"right edge {right}"
 
 
+def _park(emu, b, syms):
+    """Take the pointer off the window (it is drawn into the screen's
+    memory, and the pictures below are compared byte for byte)."""
+    h0, v0, _, ww, wh = _window(b, syms)
+    x = 630 if h0 + ww < 610 else 8
+    emu.mouse.move(x, 195)
+    return h0, v0, h0 + ww, v0 + wh
+
+
+def _window_pixels(emu, p, b, syms, name):
+    """-> (the window's rectangle, its pixels).  The screen is saved
+    too (build/shots/switch-<name>.png), for looking at if the
+    comparison fails."""
+    area = _park(emu, b, syms)
+    p.settle(quiet=2)
+    shot(emu, f"switch-{name}")
+    return area, emu.screen_bytes(*area)
+
+
+def _reopened(emu, p, b, syms, settle=2.0):
+    """Close the calculator's window and open it again: every canvas
+    is discarded, and the mode it comes back in is drawn from nothing."""
+    h0, v0 = b.origin()
+    emu.mouse.click(h0 + 16, v0 - 8)                           # the close box
+    emu.wait(1.5)
+    reopen(emu, settle=settle)
+    emu.wait_until(lambda: emu.memory.long(syms.addr("WinPtr")), 20, 0.02,
+                   "the calculator's window")
+
+
+def _own_render(emu, p, b, syms, name):
+    """The window as the mode now shown draws it from nothing: closed
+    and opened again, which discards every canvas and keeps the
+    calculator's state (its number, its mode).  Nothing is typed.
+    -> (what it shows, the area, its pixels)."""
+    _reopened(emu, p, b, syms)
+    area, pixels = _window_pixels(emu, p, b, syms, name)
+    return b.shown(), area, pixels
+
+
+def check_switch_cold_and_warm(emu, p, b, syms):
+    """A mode switch leaves the right mode, the right number, and the
+    window exactly as the mode it switched to draws it.
+
+    Two switches, of 12: Basic to Programmer and back.  After each,
+    before anything is typed: the mode and the display's text (one
+    reading), which must be exactly (12, the mode); and the whole
+    window's pixels, which must be the same, byte for byte, as when
+    that mode then draws itself from nothing (the window closed and
+    opened again: the calculator keeps its number and its mode, and
+    discards every canvas).  So a switch that left another number, or
+    stale pixels that the next key would have painted over, fails.
+
+    A switch either draws the mode's canvas then or copies one drawn
+    ahead while the calculator was idle, and the two are different
+    code.  Which it will be is a matter of timing that a test cannot
+    fix from outside, so it is not a pass condition.  The first switch
+    is made as likely to draw as can be (the window reopened, which
+    discards every canvas; a key at every step of the pointer's way,
+    so that the calculator is never idle; no resting on the button)
+    and the second as likely to copy (the canvas waited for).  What
+    was seen of each is in the log line, and only there."""
+    from harness.calc import switched
+    BASIC, PROG = 0, 2
+    run_script(p, b, "{Mode>Programmer}{DEC}{Mode>Basic}" + ESC + ESC)
+    _reopened(emu, p, b, syms, settle=0.0)
+    b.aim("Mode", between=lambda: p.keys(ESC))                 # (each key is an event)
+    p.keys("12")
+    seen = len(b.switches)
+    b.pick("Mode", "Programmer", rest=False)
+    shown1 = b.shown()                                         # before anything is typed
+    area1, after1 = _window_pixels(emu, p, b, syms, "to-programmer")
+    own1 = _own_render(emu, p, b, syms, "programmer-itself")
+    b.pick("Mode", "Basic", canvas="warm")
+    shown2 = b.shown()
+    area2, after2 = _window_pixels(emu, p, b, syms, "to-basic")
+    own2 = _own_render(emu, p, b, syms, "basic-itself")
+    kinds = [kind for _, kind in b.switches[seen:]]
+    run_script(p, b, ESC + ESC)
+    results = []
+    for name, shown, want, area, after, own in (
+            ("to Programmer", shown1, ("12", PROG), area1, after1, own1),
+            ("to Basic", shown2, ("12", BASIC), area2, after2, own2)):
+        if own[0] != want or own[1] != area:
+            results.append((False, f"{name}: the reference is not what it should be "
+                                   f"({own[0]} at {own[1]}, not {want} at {area})"))
+            continue
+        ok, why = switched(shown, want, after, own[2], rows=area[3] - area[1])
+        results.append((ok, f"{name} {shown}, {len(after)} bytes as the mode draws them"
+                        if ok else f"{name}: {why}"))
+    return (all(ok for ok, _ in results),
+            "; ".join(text for _, text in results) + f"; seen: {', '.join(kinds) or 'nothing'}")
+
+
+def check_classic_window(emu, p, b, syms):
+    """Classic has Apple's window whatever the other modes are set to:
+    no tape beside it, its keys' own labels with RPN on, and neither
+    setting touched by being there."""
+    word = lambda n: emu.memory.word(syms.addr(n))
+    run_script(p, b, "{Mode>Basic}" + ESC + ESC)
+    was = (word("TapeOn"), word("RPNOn"))
+    run_script(p, b, ("" if was[0] else "{Tape}") + ("" if was[1] else "{RPN}"))
+    run_script(p, b, "{Mode>Classic}")
+    p.settle(quiet=2)
+    _, _, base, ww, wh = _window(b, syms)
+    labels = [k["label"] for k in b.table()]
+    run_script(p, b, ESC + "6*7=")
+    shown = p.display
+    state = (word("TapeOn"), word("RPNOn"), word("Mode"))
+    run_script(p, b, "{Mode>Basic}")
+    p.settle(quiet=2)
+    _, _, base2, ww2, _ = _window(b, syms)
+    run_script(p, b, ("" if was[0] else "{Tape}") + ("" if was[1] else "{RPN}") + ESC + ESC)
+    ok = ((base, ww, wh) == (198, 198, 117) and labels[:4] == ["Clr", "=", "/", "*"]
+          and shown == " 42." and state == (1, 1, 3) and ww2 > base2)
+    return ok, (f"Classic window {ww}x{wh} (want 198x117), keys {labels[:4]}, 6*7= {shown!r}, "
+                f"tape/RPN/mode {state}, Basic's tape {'back' if ww2 > base2 else 'gone'}")
+
+
+def check_classic_reopen(emu, p, b, syms):
+    """Closed in Classic, the calculator opens in Classic, showing what
+    it showed."""
+    run_script(p, b, "{Mode>Classic}" + ESC + "22/7=")
+    before = p.display
+    _reopened(emu, p, b, syms)
+    p.settle(quiet=2)
+    mode, after = emu.memory.word(syms.addr("Mode")), p.display
+    _, _, _, ww, wh = _window(b, syms)
+    run_script(p, b, "{Mode>Basic}" + ESC + ESC)
+    ok = mode == 3 and before == after == " 3.142857143" and (ww, wh) == (198, 117)
+    return ok, f"reopened in mode {mode}, {ww}x{wh}, showing {after!r} (was {before!r})"
+
+
 CHECKS = [check_display_drawn, check_indicators, check_tape_redrawn, check_paste_refused,
-          check_prog_fits, check_tape_lines, check_reopen_on_screen]
+          check_prog_fits, check_tape_lines, check_reopen_on_screen, check_switch_cold_and_warm,
+          check_classic_window, check_classic_reopen]
 
 
 def main():

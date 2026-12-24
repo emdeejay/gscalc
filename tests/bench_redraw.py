@@ -18,46 +18,49 @@ handling returns: the window is resized and the mode's canvas brought
 up to date and copied.  The first visit to a mode draws all of it.
 """
 import sys
-import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from harness.session import open_calculator                 # noqa: E402
-from harness.calc import CalcProbe                 # noqa: E402
-from harness.trace import Syms, find_base                   # noqa: E402
+from harness.calc import open_calculator, CalcProbe, Syms, find_base, type_keys    # noqa: E402
+from gstest.backend import Hang                                                    # noqa: E402
 
 
 def run_to(emu, addr, what):
     try:
-        return emu.until_pc(addr)["cycles"]
-    except TimeoutError:
+        n = emu.backend.run_to(addr)["cycles"]
+    except Hang:
         raise AssertionError(f"{what} never reached") from None
+    if n <= 0:
+        # (gstest gives 0 when it could not read the registers before the run:
+        # there is nothing to count from, and 0 is not a measurement)
+        raise AssertionError(f"{what}: no cycle count for the run there (got {n})")
+    return n
 
 
 def key_cost(emu, syms, p, ch):
     """Cycles for one typed key, until DoEvent's key handling returns:
     the action, and one redraw showing the key pressed and the result.
     The release (DoRun, a few ticks later) is measured apart."""
-    emu.pause()
+    emu.backend.pause()
     before = p.done
-    emu.type(ch)
+    type_keys(emu, ch)
     run_to(emu, syms.addr("HandleKey"), "HandleKey")
     n = run_to(emu, syms.addr("DoEvent@key") + 6, "end of key handling")
     run_to(emu, syms.addr("DoRun@rel"), "DoRun releasing the key")
     rel = run_to(emu, syms.addr("DAAction@done"), "release drawn")
-    emu.resume()
+    emu.backend.resume()
     p.wait_done(before)
     return n, rel
 
 
 def mode_cost(emu, syms, p, key):
     """Cycles for a Command-key mode switch: resize and full redraw."""
-    emu.pause()
+    emu.backend.pause()
     before = p.done
-    emu.type("\x11" + key)
+    type_keys(emu, "\x11" + key)
     run_to(emu, syms.addr("HandleKey"), "HandleKey")
     n = run_to(emu, syms.addr("DoEvent@key") + 6, "end of key handling")
-    emu.resume()
+    emu.backend.resume()
     p.wait_done(before)
     return n
 

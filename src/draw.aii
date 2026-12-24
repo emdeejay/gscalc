@@ -125,7 +125,11 @@ RenderAll
 	jsr	QRectA
 	PushPtr	QRect
 	_PaintRect
-	jsr	InvalKeys
+	lda	Mode
+	cmp	#mClassic
+	bne	@keys
+	jsr	ClsBack			; (Classic's is Apple's red)
+@keys	jsr	InvalKeys
 	lda	Mode			; (the bit field is the Programmer
 	cmp	#mProg			; canvas's alone)
 	bne	@nb
@@ -208,7 +212,11 @@ UpdateKeys
 * FlipBtn: invert key dpBtn's rounded rectangle (left in dpT...).
 FlipBtn
 	ldx	<dpBtn
-	lda	|bTop,x
+	lda	|bStyle,x
+	cmp	#stCls
+	bcc	@std
+	jmp	ClsFlip
+@std	lda	|bTop,x
 	sta	<dpT
 	lda	|bLeft,x
 	sta	<dpL
@@ -246,7 +254,10 @@ RenderBtn
 	cmp	#stPop
 	bne	@notPop
 	jmp	RenderPop
-@notPop	cmp	#stDigit
+@notPop	cmp	#stCls
+	bcc	@ours
+	jmp	RenderCls
+@ours	cmp	#stDigit
 	beq	@dig
 	asl	a
 	tax
@@ -499,7 +510,12 @@ BtnLabel
 	lda	|bLabel2,x
 @1	sta	<dpStr
 	stz	<dpTmp3			; highlight
-	lda	|bAct,x
+	lda	Mode			; Classic's keys are what they say
+	cmp	#mClassic
+	bne	@any
+	lda	#0
+	rts
+@any	lda	|bAct,x
 	cmp	#kAC
 	bne	@n1
 	lda	Entering
@@ -567,7 +583,18 @@ BtnLabel
 	lda	SepOn
 	sta	<dpTmp3
 	bra	@fin
-@set	sty	<dpStr
+@set	lda	Is320			; (320 mode: names that fit its keys)
+	beq	@set1
+	cpy	#LblEnter
+	bne	@s2
+	ldy	#LblEnter3
+@s2	cpy	#LblSwap
+	bne	@s3
+	ldy	#LblSwap3
+@s3	cpy	#LblRoll
+	bne	@set1
+	ldy	#LblRoll3
+@set1	sty	<dpStr
 	bra	@fin
 @base	cpy	Base			; the base in use is the white key, like
 	beq	@fin			; a mode-bar toggle that is on: the
@@ -592,8 +619,12 @@ BtnAction
 * Display
 * ==================================================================
 DrawDisplay
+	lda	Mode
+	cmp	#mClassic
+	bne	@ours
+	jmp	ClsDisplay
 * the small line: indicators, and the expression (or y in RPN)
-	stz	IndFlags			; indicator flags: Rad 1, M 2
+@ours	stz	IndFlags			; indicator flags: Rad 1, M 2
 	lda	Mode
 	cmp	#mSci
 	bne	@f1
@@ -617,6 +648,11 @@ DrawDisplay
 	lda	#SmallBuf
 	bra	@small
 @expr	lda	#ExprBuf
+	ldx	OperLen			; an operand with text of its own (a
+	beq	@small			; closed group, a function, a constant)
+	ldx	EqDone			; shows after what is before it
+	bne	@small
+	jsr	JoinExpr
 @small	sta	<dpStr
 	tax				; changed since it was drawn?
 	ldy	#LastSmall
@@ -663,7 +699,14 @@ DrawDisplay
 	beq	@noMem
 	lda	#IndMem
 	jsr	SmallText
-@noMem	lda	LastSmall		; the line, right-aligned (its copy:
+@noMem	lda	<dpX			; (an indicator was drawn: a line too
+	cmp	#MARGIN+2		; long for the display stops short of
+	beq	@noInd			; it, and is not drawn over it)
+	sta	RectA+2
+	jsr	QRectA
+	PushPtr	QRect
+	_ClipRect
+@noInd	lda	LastSmall		; the line, right-aligned (its copy:
 	beq	@sdone			; SmallText took dpStr)
 	lda	#LastSmall
 	sta	<dpStr
@@ -684,66 +727,9 @@ DrawDisplay
 	PushK	<dpStr
 	_DrawCString
 @sdone	jsr	ClipAll
-* the big number: as many digits as fit
-@big	stz	FmtLimit
-	stz	Tight
-	lda	UseDyn
-	sta	SavDyn
-	jsr	MaxDigits
-	sta	<dpCnt
-@fit	jsr	FormatX
-	jsr	MeasureBig
-	sta	<dpTmp
-	lda	BaseW
-	sec
-	sbc	#2*MARGIN+4
-	cmp	<dpTmp
-	bcs	@fits
-	lda	Tight
-	bne	@fewer
-	lda	#2
-	sta	Tight
-	bra	@fit
-@fewer	lda	Mode			; Programmer's can't lose digits,
-	cmp	#mProg			; typed or not: first the separators
-	beq	@prog			; go, then (640 mode) the narrower own
-	lda	Entering		; glyphs come in for Helvetica
-	beq	@digits
-	lda	NoSep			; typed text can't lose digits either,
-	bne	@fits			; only separators turned on after it
-	inc	NoSep			; was typed
-	bra	@fit
-@prog	lda	NoSep
-	bne	@own
-	lda	#1
-	sta	NoSep
-	bra	@fit
-@own	lda	UseDyn
-	beq	@fits
-	bit	Is320
-	bmi	@fits
-	stz	UseDyn
-	bra	@fit
-@digits	lda	<dpCnt
-	cmp	#4
-	bcc	@fits
-	dec	<dpCnt
-	lda	<dpCnt
-	sta	FmtLimit
-	bra	@fit
-@fits	stz	FmtLimit
-	lda	<dpCnt			; (for the tests: the digits shown, and
-	sta	DispN			; whether the number starts off the
-	stz	DispClip		; display's left edge)
-	lda	BaseW
-	sec
-	sbc	#MARGIN+2
-	sbc	<dpTmp
-	sta	<dpX
-	cmp	#MARGIN
-	bpl	@in
-	inc	DispClip
-@in	ldx	#DispStr		; changed since it was drawn?
+* the big number: as many digits as fit (fit.aii)
+@big	jsr	FitBig
+	ldx	#DispStr		; changed since it was drawn?
 	ldy	#LastDisp
 	jsr	StrSync
 	bcs	@draw
@@ -803,10 +789,7 @@ DrawDisplay
 	inx
 	bra	@ch
 @done	jsr	ClipAll
-@ret	lda	SavDyn			; (Helvetica back, if it was set aside)
-	sta	UseDyn
-	stz	NoSep
-	rts
+@ret	jmp	FitEnd
 
 * DispSpan: rows dpT..dpBt of the display, black, queued for the
 * window; RectA = that rectangle.  DispSpanL: from column dpL.
@@ -860,6 +843,41 @@ StrSync
 	rts
 
 * SmallText: A = C string at dpX on the indicator line; advances dpX.
+* JoinExpr: JoinBuf = the expression, then the operand's text (the end
+* of it, if the two are longer than the line can be).  -> A = JoinBuf.
+JoinExpr
+	lda	ExprLen
+	clc
+	adc	OperLen
+	sec
+	sbc	#ExprMax
+	bcs	@sk
+	lda	#0
+@sk	tax				; characters to leave out, oldest first
+	ldy	#0
+@a	cpx	ExprLen
+	bcs	@b0
+	lda	ExprBuf,x
+	sta	JoinBuf,y
+	inx
+	iny
+	bra	@a
+@b0	txa
+	sec
+	sbc	ExprLen
+	tax
+@b	cpx	OperLen
+	bcs	@d
+	lda	OperBuf,x
+	sta	JoinBuf,y
+	inx
+	iny
+	bra	@b
+@d	lda	#0
+	sta	JoinBuf,y
+	lda	#JoinBuf
+	rts
+
 SmallText
 	sta	<dpStr
 	lda	<dpX
@@ -880,87 +898,8 @@ SmallText
 	sta	<dpX
 	rts
 
-* Glyph metrics: A = char -> X = table offset, A = drawn width.  The
-* display font is DynTab/DynLoc (Helvetica, rendered at open) when
-* UseDyn, else our own GlyTab/GlyLoc.
-GlyphW
-	sec
-	sbc	#$20
-	bcc	@none
-	cmp	#$60
-	bcs	@none
-	asl	a
-	asl	a
-	tax
-	lda	UseDyn
-	beq	@st
-	lda	DynTab+2,x
-	bra	@w
-@st	lda	GlyTab+2,x
-@w	cpx	#0			; Programmer's space groups hex digits:
-	bne	@t			; two thirds of one is enough to show it
-	pha
-	lda	Mode
-	cmp	#mProg
-	bne	@full
-	lda	ErrFlag			; ("Not a number" keeps its spaces)
-	bne	@full
-	pla
-	lsr	a			; (w/2 + w/4, even)
-	sta	GapW
-	lsr	a
-	clc
-	adc	GapW
-	and	#$FFFE
-	rts
-@full	pla
-@t	cmp	#15
-	bcc	@out
-	sec
-	sbc	Tight
-@out	rts
-@none	ldx	#0
-	lda	#0
-	rts
-GapW	dc.w	0
-
-* EntryFits: C set if the number being typed fits the display at its
-* tightest (typed text isn't shortened, as results are).
-EntryFits
-	lda	Tight
-	pha
-	lda	#2
-	sta	Tight
-	jsr	FormatX
-	jsr	MeasureBig
-	sta	<dpTmp
-	pla
-	sta	Tight
-	lda	BaseW
-	sec
-	sbc	#2*MARGIN+4
-	cmp	<dpTmp
-	rts
-
-MeasureBig				; -> A = pixel width of DispStr
-	stz	<dpTmp2
-	ldy	#0
-@l	lda	DispStr,y
-	and	#$00FF
-	beq	@d
-	phy
-	jsr	GlyphW
-	ply
-	clc
-	adc	<dpTmp2
-	sta	<dpTmp2
-	iny
-	bra	@l
-@d	lda	<dpTmp2
-	rts
-
 DrawGlyph				; A = char, at dpX; advances dpX
-	jsr	GlyphW
+	jsr	GlyphW			; (fit.aii)
 	cmp	#0
 	bne	*+5
 	brl	@out
@@ -1269,12 +1208,15 @@ BitClick
 * TapeShown: A (and Z) = whether the tape panel is showing: TapeOn,
 * except in 320-mode Programmer, which has no room for it.
 TapeShown
+	lda	Mode			; (never in Classic: Apple's has none)
+	cmp	#mClassic
+	beq	@off
 	lda	Is320
 	beq	@on
 	lda	Mode
 	cmp	#mProg
 	bne	@on
-	lda	#0
+@off	lda	#0
 	rts
 @on	lda	TapeOn
 	rts
@@ -1342,24 +1284,7 @@ DrawTape				; (only when a line was added or cleared)
 	asl	a
 	clc
 	adc	#TapeBuf
-	sta	<dpStr
-	pha
-	PushK	<dpStr
-	_CStringWidth
-	pla
-	jsr	LW
-	sta	<dpTmp
-	lda	RectA+6
-	sec
-	sbc	#5
-	sbc	<dpTmp
-	jsr	QX
-	pha
-	lda	<dpY
-	pha
-	_MoveTo
-	PushK	<dpStr
-	_DrawCString
+	jsr	TapeLine
 	lda	<dpY
 	sec
 	sbc	#10
@@ -1376,6 +1301,272 @@ DrawTape				; (only when a line was added or cleared)
 	lda	RectA+6
 	sta	<dpR
 	jmp	AddDirty
+
+* TapeLine: draw the line at A, right-aligned on the baseline dpY.  One
+* too wide for the paper loses characters from its start until "..."
+* and the rest fit, 6 clear of the paper's left edge; a result loses
+* its "= " before any digit.
+TapeLine
+	sta	<dpStr
+	stz	TapeCut
+@fit	pha
+	PushK	<dpStr
+	_CStringWidth
+	pla
+	jsr	LW
+	sta	<dpTmp
+	lda	TapeCut
+	beq	@pos
+	pha
+	PushPtr	EllStr
+	_CStringWidth
+	pla
+	jsr	LW
+	clc
+	adc	<dpTmp
+	sta	<dpTmp
+@pos	lda	RectA+6
+	sec
+	sbc	#5
+	sbc	<dpTmp
+	bmi	@cut
+	sta	TapeX
+	sec
+	sbc	RectA+2
+	bcc	@cut
+	cmp	#6
+	bcs	@put
+@cut	lda	TapeCut			; a result gives up its "= " first:
+	bne	@c1			; its digits are not what goes
+	lda	(dpStr)
+	cmp	#$203D
+	bne	@c1
+	inc	<dpStr
+	inc	<dpStr
+	bra	@fit
+@c1	lda	(dpStr)
+	and	#$00FF
+	beq	@put0
+	inc	<dpStr
+	lda	#1
+	sta	TapeCut
+	bra	@fit
+@put0	lda	RectA+2
+	clc
+	adc	#6
+	sta	TapeX
+@put	lda	TapeX
+	jsr	QX
+	pha
+	lda	<dpY
+	pha
+	_MoveTo
+	lda	TapeCut
+	beq	@str
+	PushPtr	EllStr
+	_DrawCString
+@str	PushK	<dpStr
+	_DrawCString
+	rts
+
+* ==================================================================
+* Classic mode: Apple's Calculator's window (layout.aii has its keys,
+* classic.aii what it shows).  Dark red -- red and black columns --
+* with the number in a pale yellow lozenge, and square white keys in
+* black boxes.  The numbers here were measured from Apple's.
+* ==================================================================
+ClsRed	EQU	$4444			; red, black, red, black
+ClsPale	EQU	$EEEE			; white, yellow, white, yellow
+ClsDT	EQU	6			; the lozenge: rows ClsDT..ClsDB,
+ClsDB	EQU	20
+ClsDL	EQU	10			; columns ClsDL..ClsDR
+ClsDR	EQU	187
+ClsTX	EQU	175			; the number ends here,
+ClsTY	EQU	16			; on this baseline
+
+ClsBack	stz	<dpT			; the window's background
+	stz	<dpL
+	lda	WinH
+	sta	<dpBt
+	lda	WinW
+	sta	<dpR
+	lda	#ClsRed
+ClsFill	sta	<dpVal			; (dpT.. filled with pattern A)
+	stz	<dpXor
+	lda	#NoCorner
+	sta	<dpCorner
+	jmp	RRect
+
+BtnRect	ldx	<dpBtn			; key dpBtn's rectangle -> dpT...
+	lda	|bTop,x
+	sta	<dpT
+	lda	|bLeft,x
+	sta	<dpL
+	lda	|bBottom,x
+	sta	<dpBt
+	lda	|bRight,x
+	sta	<dpR
+	rts
+
+ClsInner				; ...and the white key inside its box
+	jsr	BtnRect
+	inc	<dpT
+	dec	<dpBt
+	lda	<dpL
+	clc
+	adc	#4
+	sta	<dpL
+	lda	<dpR
+	sec
+	sbc	#3
+	ldy	|bStyle,x
+	cpy	#stClsN
+	bne	@r
+	dec	a
+@r	sta	<dpR
+	rts
+
+* RenderCls: RenderBtn for Classic's keys.
+RenderCls
+	cmp	#stClsMenu
+	beq	ClsArrow
+	lda	#0			; the black box
+	jsr	ClsFill
+	jsr	ClsInner
+	lda	#$FFFF
+	sta	<dpVal
+	jsr	RRect
+	stz	<dpInk
+	lda	<dpT			; (a label between two rows goes on the
+	clc				; lower, as Apple's "=" does)
+	adc	<dpBt
+	lsr	a
+	bcc	@even
+	inc	<dpBt
+	jsr	CenterSlot
+	dec	<dpBt
+	bra	@inv
+@even	jsr	CenterSlot
+@inv	lda	<dpTmp4
+	beq	@out
+	inc	<dpXor			; pressed: white on black
+	jsr	RRect
+	stz	<dpXor
+@out	jmp	BtnRect
+
+* ClsFlip: FlipBtn for them.  (The arrow doesn't change: the menu it
+* opens is what shows it was pressed.)
+ClsFlip	cmp	#stClsMenu
+	beq	@out
+	jsr	ClsInner
+	lda	#NoCorner
+	sta	<dpCorner
+	lda	#1
+	sta	<dpXor
+	jsr	RRect
+	stz	<dpXor
+@out	jmp	BtnRect
+
+* ClsArrow: the way out of Classic, a small white arrow like the Mode
+* pop-up's, where Apple's window has its About mark.
+ClsArrow
+	lda	#ClsRed
+	jsr	ClsFill
+	lda	#$FFFF
+	sta	<dpVal
+	ldx	#ClsArrT
+@row	lda	|0,x
+	bmi	@done
+	sta	<dpT
+	inc	a
+	sta	<dpBt
+	lda	|2,x
+	sta	<dpL
+	lda	|4,x
+	sta	<dpR
+	phx
+	jsr	RRect
+	plx
+	txa
+	clc
+	adc	#6
+	tax
+	bra	@row
+@done	jmp	BtnRect
+ClsArrT	dc.w	109,3,15, 110,5,13, 111,7,11, 112,8,10, $FFFF	; row, left, right
+
+* ClsDisplay: DrawDisplay for Classic: the text classic.aii keeps, in
+* the system font, ending at the right.
+ClsDisplay
+	jsr	ClsSync			; (DispStr is every mode's)
+	ldx	#DispStr
+	ldy	#LastDisp
+	jsr	StrSync
+	bcs	@draw
+	lda	DispOK
+	beq	@draw
+	rts
+@draw	lda	#1
+	sta	DispOK
+	ldx	#0			; the lozenge, a band at a time
+@band	lda	ClsLoz,x
+	bmi	@text
+	sta	<dpT
+	lda	ClsLoz+2,x
+	sta	<dpBt
+	lda	#ClsDL
+	clc
+	adc	ClsLoz+4,x
+	sta	<dpL
+	lda	#ClsDR
+	sec
+	sbc	ClsLoz+4,x
+	sta	<dpR
+	phx
+	lda	#ClsPale
+	jsr	ClsFill
+	plx
+	txa
+	clc
+	adc	#6
+	tax
+	bra	@band
+@text	lda	#ClsDT
+	sta	RectA
+	sta	<dpT
+	lda	#ClsDL
+	sta	RectA+2
+	sta	<dpL
+	lda	#ClsDB
+	sta	RectA+4
+	sta	<dpBt
+	lda	#ClsDR
+	sta	RectA+6
+	sta	<dpR
+	jsr	AddDirty
+	jsr	QRectA
+	PushPtr	QRect
+	_ClipRect
+	pea	0
+	_SetForeColor
+	pha
+	PushPtr	DispStr
+	_CStringWidth
+	pla
+	jsr	LW
+	sta	<dpTmp
+	lda	#ClsTX
+	sec
+	sbc	<dpTmp
+	jsr	QX
+	pha
+	pea	ClsTY
+	_MoveTo
+	PushPtr	DispStr
+	_DrawCString
+	jmp	ClipAll
+ClsLoz	dc.w	6,7,5, 7,8,3, 8,9,2, 9,10,1, 10,16,0	; rows from, to; inset
+	dc.w	16,17,1, 17,18,2, 18,19,3, 19,20,5, $FFFF
 
 * ==================================================================
 * Mouse
@@ -1415,8 +1606,10 @@ HandleClick
 @track	ldx	<dpBtn
 	lda	|bStyle,x
 	cmp	#stPop
+	beq	@pop
+	cmp	#stClsMenu
 	bne	@key
-	jmp	PopMode
+@pop	jmp	PopMode
 @key	lda	<dpBtn			; pressed until the mouse leaves
 	sta	ClickBtn
 	sta	PressedBtn
@@ -1466,15 +1659,16 @@ PopMode
 	bne	@menu
 	lda	Mode			; (no menu: just step to the next mode)
 @inc	inc	a
-	cmp	#3
+	cmp	#NModes
 	bcc	@nm
 	lda	#0
-@nm	cmp	#mSci
-	bne	@go
-	ldx	Is320			; (none in 320 mode)
-	bne	@inc
-@go	clc
-	adc	#kModeBasic
+@nm	ldx	Is320			; (320 mode has neither of these)
+	beq	@go
+	cmp	#mSci
+	beq	@inc
+	cmp	#mClassic
+	beq	@inc
+@go	jsr	ModeAction
 	jmp	DoKeyAction
 @menu	lda	<dpBtn
 	sta	PressedBtn
@@ -1520,16 +1714,31 @@ PopMode
 	beq	@out
 	sec
 	sbc	#MItemBase
-	cmp	#3
+	cmp	#NModes+1		; RPN, below the line: as Command-R
+	bne	@md
+	ldx	Mode			; (dimmed in Classic: ModeMarks)
+	cpx	#mClassic
+	beq	@out
+	lda	#kRPN
+	jmp	DoKeyAction
+@md	cmp	#NModes
 	bcs	@out
 	cmp	Mode
 	beq	@out
-	clc
-	adc	#kModeBasic
+	jsr	ModeAction
 	jmp	DoKeyAction
 @out	rts
 
-* ModeMarks: check the current mode's item in the Mode menu.  (Check-
+ModeAction				; mode A -> the action that switches to it
+	cmp	#mClassic
+	beq	@cls
+	clc
+	adc	#kModeBasic
+	rts
+@cls	lda	#kModeClassic
+	rts
+
+* ModeMarks: check the current mode's item in the Mode menu, and RPN's.  (Check-
 * MItem only finds items in the menu bar; this menu is never there,
 * so the mark is set in the item records: they follow the menu
 * record's 24-byte header, 12 bytes each, mark at offset 4.)
@@ -1556,8 +1765,25 @@ ModeMarks
 	adc	#12
 	tay
 	inx
-	cpx	#3
+	cpx	#NModes
 	bcc	@item
+	tya				; past the line, RPN: checked when on
+	clc
+	adc	#12
+	tay
+	lda	RPNOn
+	beq	@rpn
+	lda	#$12
+@rpn	sta	[dpSrc],y
+	iny				; ...and dimmed in Classic, which has
+	iny				; no RPN (the item's flags: bit 7)
+	lda	[dpSrc],y
+	and	#$FF7F
+	ldx	Mode
+	cpx	#mClassic
+	bne	@dim
+	ora	#$0080
+@dim	sta	[dpSrc],y
 	rts
 
 * MakeModeMenu: the Mode menu, at each open.  NewMenu rewrites its
@@ -1626,20 +1852,24 @@ PtInBtn					; PtA in button dpBtn?  C clear = yes
 * Keyboard.  C set on return = not ours (let the system have it).
 * ==================================================================
 HandleKey
-	ldy	#evMessage
-	lda	[dpEvent],y
-	and	#$007F
-	sta	<dpCh
 	ldy	#evModifiers
 	lda	[dpEvent],y
 	and	#appleKey
-	beq	@plain
-	ldx	#CmdKeys
-	jsr	LookupKey
+	tax
+	phx
+	ldy	#evMessage
+	lda	[dpEvent],y
+	and	#$007F
+	jsr	MapKey			; (keymap.aii)
+	plx
 	bcs	@notOurs
-	ldx	Is320			; 320 mode: no Scientific
+	cpx	#0
+	beq	@act
+	ldx	Is320			; 320 mode: no Scientific, no Classic
 	beq	@cmd
 	cmp	#kModeSci
+	beq	@beep
+	cmp	#kModeClassic
 	beq	@beep
 @cmd	sta	EvAct
 	ldx	#evKey
@@ -1653,31 +1883,6 @@ HandleKey
 	jsr	Beep
 	clc
 	rts
-@plain	lda	Mode
-	cmp	#mProg
-	bne	@noHex
-	lda	<dpCh			; hex digits a-f in Programmer
-	jsr	CharDigit
-	bcc	@digit
-@noHex	lda	<dpCh
-	cmp	#'0'
-	bcc	@tab
-	cmp	#'9'+1
-	bcs	@tab
-	sec
-	sbc	#'0'
-@digit	bra	@act
-@tab	ldx	#PlainKeys
-	jsr	LookupKey
-	bcs	@notOurs
-	cmp	#kLParen		; Basic has no brackets: ( and ) are
-	beq	@par			; RPN's swap and roll there
-	cmp	#kRParen
-	bne	@act
-@par	ldx	Mode
-	bne	@act
-	ldx	RPNOn
-	beq	@notOurs
 @act	sta	EvAct
 	ldx	#evKey
 	stx	EvKind
@@ -1688,34 +1893,10 @@ HandleKey
 	clc
 	rts
 @notOurs
+	jsr	ClsOther		; (Classic's "=" wants to know)
 	lda	#evNotOurs
 	sta	EvKind
 	sec
-	rts
-
-* LookupKey: X = table of (char, action, mode mask) -> A = action.
-LookupKey
-@l	lda	|0,x
-	beq	@no
-	cmp	<dpCh
-	bne	@nx
-	lda	|4,x			; mode mask: bit per mode
-	ldy	Mode
-@m	dey
-	bmi	@mt
-	lsr	a
-	bra	@m
-@mt	lsr	a
-	bcc	@nx
-	lda	|2,x
-	clc
-	rts
-@nx	txa
-	clc
-	adc	#6
-	tax
-	bra	@l
-@no	sec
 	rts
 
 * FlashKey: mark the key the keyboard just "pressed" (A = action).
@@ -1752,62 +1933,6 @@ FlashKey
 	pla
 @out	rts
 
-MB	EQU	1			; mode masks
-MS	EQU	2
-MP	EQU	4
-MA	EQU	7
-MF	EQU	3			; float modes
-
-CmdKeys	dc.w	'1',kModeBasic,MA
-	dc.w	'2',kModeSci,MA
-	dc.w	'3',kModeProg,MA
-	dc.w	'r',kRPN,MA
-	dc.w	'R',kRPN,MA
-	dc.w	't',kTape,MA
-	dc.w	'T',kTape,MA
-	dc.w	',',kSep,MA
-	dc.w	'c',kCopy,MA
-	dc.w	'C',kCopy,MA
-	dc.w	'v',kPaste,MA
-	dc.w	'V',kPaste,MA
-	dc.w	0
-
-PlainKeys
-	dc.w	'.',kDot,MF
-	dc.w	'+',kAdd,MA
-	dc.w	'-',kSub,MA
-	dc.w	'*',kMul,MA
-	dc.w	'x',kMul,MA
-	dc.w	'X',kMul,MA
-	dc.w	'/',kDiv,MA
-	dc.w	'=',kEq,MA
-	dc.w	$0D,kEq,MA
-	dc.w	$03,kEq,MA		; (keypad enter on some keyboards)
-	dc.w	$1B,kAC,MA
-	dc.w	$7F,kBack,MA
-	dc.w	$08,kBack,MA
-	dc.w	'(',kLParen,MA		; (Basic: RPN's swap and roll only)
-	dc.w	')',kRParen,MA
-	dc.w	'%',kPct,MF
-	dc.w	'%',kMod,MP
-	dc.w	'^',kPow,MS
-	dc.w	'!',kFact,MS
-	dc.w	'e',kEE,MS
-	dc.w	'E',kEE,MS
-	dc.w	'p',kPi,MS
-	dc.w	'n',kNeg,MA
-	dc.w	'_',kNeg,MA
-	dc.w	'c',kAC,MF
-	dc.w	'C',kAC,MF
-	dc.w	'&',kAnd,MP
-	dc.w	'|',kOr,MP
-	dc.w	'~',kOnes,MP
-	dc.w	'<',kShl1,MP
-	dc.w	'>',kShr1,MP
-	dc.w	'h',kHex,MP
-	dc.w	'o',kOct,MP
-	dc.w	0
-
 * ==================================================================
 * Data
 * ==================================================================
@@ -1827,12 +1952,18 @@ ModeMenuTpl	dc.b	'>> Mode \N30000',13
 		dc.b	'==Basic\*11N30001',13
 		dc.b	'==Scientific\*22N30002',13
 		dc.b	'==Programmer\*33N30003',13
+		dc.b	'==Classic\*44N30004',13
+		dc.b	'==-\N30005D',13
+		dc.b	'==RPN\*RrN30006',13
 		dc.b	'.'
 ModeMenuEnd
 ModeMenuTpl3	dc.b	'>> Mode \N30000',13
 		dc.b	'==Basic\*11N30001',13
 		dc.b	'==Scientific\*22N30002D',13
 		dc.b	'==Programmer\*33N30003',13
+		dc.b	'==Classic\*44N30004D',13
+		dc.b	'==-\N30005D',13
+		dc.b	'==RPN\*RrN30006',13
 		dc.b	'.'
 ModeMenuEnd3
 ModeMenuBuf	ds.b	ModeMenuEnd3-ModeMenuTpl3
@@ -1862,9 +1993,13 @@ SrcRect		dc.w	0,0,0,0
 PtA		dc.w	0,0
 BigRect		dc.w	0,0,CanRows,636	; (inside the canvas at any phase; PixMode)
 SmallBuf	ds.b	FmtMax+6
+JoinBuf		ds.b	ExprMax+4
+TapeCut		dc.w	0		; TapeLine: the line lost its start
+TapeX		dc.w	0
+EllStr		dc.b	'...',0
 
 * labels the code substitutes: atlas slots after layout.aii's
-NSpecial	EQU	5
+NSpecial	EQU	8
 		dc.w	NLabels+0
 LblC		dc.b	'C',0
 		dc.w	NLabels+1
@@ -1875,5 +2010,11 @@ LblEnter	dc.b	'enter',0
 LblSwap		dc.b	'x<>y',0
 		dc.w	NLabels+4
 LblRoll		dc.b	'roll',0
+		dc.w	NLabels+5
+LblEnter3	dc.b	'ent',0
+		dc.w	NLabels+6
+LblSwap3	dc.b	'swp',0
+		dc.w	NLabels+7
+LblRoll3	dc.b	'rdn',0
 IndRad		dc.b	'Rad',0
 IndMem		dc.b	'M',0

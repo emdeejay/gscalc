@@ -110,8 +110,9 @@ def main():
                     c.click(ev[1])
                 else:
                     c.click_bit(ev[1], expect=None if c.word('ErrFlag') else 6)
-            except TimeoutError:
-                fails.append(f"event {i} {ev}: never handled (hung or crashed); pc {c.emu.regs()['full_pc']:06X}")
+            except TimeoutError as e:
+                fails.append(f"event {i} {ev}: never handled (hung or crashed); pc {c.emu.registers()['pc']:06X}"
+                             f"; {e}")
                 break
             bad = c.invariants()
             if bad:

@@ -1,5 +1,7 @@
-"""disk.py -- build a bootable System 6.0.1 ProDOS hard-disk image (.po)
-with the calculator NDA installed in System/Desk.Accs.
+"""disk.py -- build bootable System 6.0.1 ProDOS hard-disk images (.po)
+with the calculator NDA installed in System/Desk.Accs: build_boot_hd.
+(The console test target's disk, a system cut down to what a test
+program needs, is gstest's to build: gstest.images.build_system_image.)
 
 The whole "Disk 2 of 7 System Disk" tree (both forks, types, dates) is
 copied into a fresh 32 MB volume with a2til, then the golden disk's ProDOS

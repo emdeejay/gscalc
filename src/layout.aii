@@ -6,15 +6,17 @@ DispBot	EQU	45
 BitsTop	EQU	48
 TapeW	EQU	176
 
-ModeW	dc.w	236,452,412
-ModeH	dc.w	136,136,169
-ModeBtns	dc.w	BtnsBasic,BtnsSci,BtnsProg
+ModeW	dc.w	236,452,412,198
+ModeH	dc.w	136,136,169,117
+ModeBtns	dc.w	BtnsBasic,BtnsSci,BtnsProg,BtnsClassic
 BasicW	EQU	236
 Basic3W	EQU	276
 ProgW	EQU	412
 ProgH	EQU	169
 Prog3W	EQU	508
 Prog3H	EQU	147
+ClsW	EQU	198
+ClsH	EQU	117
 
 * ---- Basic: 4 x 5 keys, window 236 x 136
 BtnsBasic
@@ -227,9 +229,31 @@ BtnsProg3
 	dc.w	0,8,11,52,kModeMenu,kModeMenu,stPop,L019,L019
 	dc.w	1,462,11,500,kSep,kSep,stTab,L020,L020
 	dc.w	$FFFF
+* ---- Classic: Apple's Calculator, window 198 x 117
+BtnsClassic
+	dc.w	26,19,40,58,kAC,kAC,stClsN,L092,L092
+	dc.w	26,59,40,98,kEq,kEq,stCls,L018,L018
+	dc.w	26,99,40,138,kDiv,kDiv,stCls,L003,L003
+	dc.w	26,139,40,178,kMul,kMul,stClsN,L093,L093
+	dc.w	43,19,57,58,7,7,stCls,L004,L004
+	dc.w	43,59,57,98,8,8,stCls,L005,L005
+	dc.w	43,99,57,138,9,9,stCls,L006,L006
+	dc.w	43,139,57,178,kAdd,kAdd,stCls,L015,L015
+	dc.w	60,19,74,58,4,4,stCls,L008,L008
+	dc.w	60,59,74,98,5,5,stCls,L009,L009
+	dc.w	60,99,74,138,6,6,stCls,L010,L010
+	dc.w	60,139,74,178,kSub,kSub,stCls,L011,L011
+	dc.w	77,19,91,58,1,1,stCls,L012,L012
+	dc.w	77,59,91,98,2,2,stCls,L013,L013
+	dc.w	77,99,91,138,3,3,stCls,L014,L014
+	dc.w	77,139,108,178,kEq,kEq,stCls,L018,L018
+	dc.w	94,19,108,98,0,0,stClsN,L016,L016
+	dc.w	94,99,108,138,kDot,kDot,stCls,L017,L017
+	dc.w	107,2,115,16,kModeMenu,kModeMenu,stClsMenu,L019,L019
+	dc.w	$FFFF
 
 * ---- button labels: atlas slot, then a C string (MacRoman)
-NLabels	EQU	92
+NLabels	EQU	94
 	dc.w	0
 L000	dc.b	65,67,0	; 'AC'
 	dc.w	1
@@ -416,3 +440,7 @@ L089	dc.b	70,70,0	; 'FF'
 L090	dc.b	66,121,116,0	; 'Byt'
 	dc.w	91
 L091	dc.b	87,114,100,0	; 'Wrd'
+	dc.w	92
+L092	dc.b	67,108,114,0	; 'Clr'
+	dc.w	93
+L093	dc.b	42,0	; '*'

@@ -15,6 +15,10 @@ SOURCES		=	:src:calc.aii		∂
 				:src:equates.aii	∂
 				:src:nda.aii		∂
 				:src:draw.aii		∂
+				:src:keymap.aii	∂
+				:src:fit.aii		∂
+				:src:keymap.aii	∂
+				:src:fit.aii		∂
 				:src:engine.aii		∂
 				:src:math.aii		∂
 				:src:fmt.aii		∂
@@ -32,3 +36,30 @@ LOPTIONS	=	-t $B8 -at $0000
 
 {OBJ}calc.obj	ƒƒ	{SOURCES}
 	AsmIIgs {AOPTIONS} -o {OBJ}calc.obj :src:calc.aii
+
+#	The console test target (test/): the engine, the key map and the
+#	display fitting, with no window, under gstest's guest test runner.
+#		gsmake ... :build:CalcTest	(python3 build.py --console)
+#	Output:	:build:CalcTest		S16 load file ($B3)
+#	The runner (runner.aii, runmacs.aii) is not in this repository: it
+#	comes with the gstest package, and build.py puts its directory on
+#	the include path.  (These are always-rebuild rules, so the program
+#	is assembled with whichever gstest is installed now.)
+
+TSOURCES	=	:test:calctest.aii	∂
+				:test:stubs.aii		∂
+				:src:equates.aii	∂
+				:src:engine.aii		∂
+				:src:math.aii		∂
+				:src:fmt.aii		∂
+				:src:int64.aii		∂
+				:src:keymap.aii		∂
+				:src:fit.aii		∂
+				:src:layout.aii	∂
+				:src:glyphs.aii
+
+{OUT}CalcTest	ƒƒ	{OBJ}calctest.obj
+	LinkIIgs -t $B3 -at $0000 -o {OUT}CalcTest {OBJ}calctest.obj
+
+{OBJ}calctest.obj	ƒƒ	{TSOURCES}
+	AsmIIgs {AOPTIONS} -i :src: -i :test: -o {OBJ}calctest.obj :test:calctest.aii

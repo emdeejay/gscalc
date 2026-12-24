@@ -1,0 +1,518 @@
+*	classic.aii -- Classic mode: the Calculator desk accessory Apple
+*	shipped with System 6 (version 1.1), key for key and character for
+*	character.  It shares nothing with the other modes' engine but the
+*	SANE it runs on, so nothing here can change what they do.
+*
+*	What Apple's does, as measured from it (tools/applecalc.py):
+*
+*	It works a key at a time, with no precedence: an operator applies
+*	the one waiting to what was typed, and "=" does the same.  "=" on
+*	its own repeats the last operation.  An operator and then "=", with
+*	nothing typed between, uses the number on the display as the second
+*	number as well -- the display's ten digits, not the full value it
+*	stands for -- and for "/" gives its reciprocal.  A number and then
+*	"=" after a result is just that number.  A second operator replaces
+*	the first.
+*
+*	A key Apple's has not got changes nothing that shows, but "=" knows
+*	it was pressed: straight after one, "=" takes the number on the
+*	display (its ten digits) as if it had just been typed.  So "2+3="
+*	"c" "=" is 5 and not 8, and "8/" "c" "=" is 1 and not .125.
+*
+*	Arithmetic is SANE extended, and nothing is an error: a result can
+*	be infinite or not a number, and the next key carries on with it.
+*
+*	The display is the text typed, as typed (19 characters at most, one
+*	point, no second leading zero), or a result: a space or a minus,
+*	then ten significant digits with the point always shown and no zero
+*	before it ("5.", ".5"), or d.ddddddddde+n from 1e10 up and below
+*	1e-9, or "Infinity" (signless) or "Not a number".
+*
+*	ClsStr is that text; DispStr gets a copy (ClsSync), for the window
+*	and the tests.
+
+ClsMax	EQU	19			; characters typed, at most
+
+* ------------------------------------------------------------------
+* ClassicKey: DoKeyAction's work in Classic mode.  dpOp = the action.
+* Keys Apple's has not got do nothing.
+* ------------------------------------------------------------------
+ClassicKey
+	pea	0			; SANE: to nearest, extended, no halts
+	FSETENV
+	lda	<dpOp
+	cmp	#10
+	bcs	@notDig
+	ora	#'0'
+	jsr	ClsType
+	bra	@done
+@notDig	cmp	#kDot
+	bne	@notDot
+	lda	#'.'
+	jsr	ClsType
+	bra	@done
+@notDot	cmp	#kAdd
+	bcc	@other
+	cmp	#kDiv+1
+	bcs	@ctl
+	jsr	ClsOper
+	bra	@done
+@ctl	cmp	#kEq
+	bne	@c1
+	jsr	ClsEquals
+	bra	@done
+@c1	cmp	#kAC
+	bne	@c2
+	jsr	ClsClear
+	bra	@done
+@c2	cmp	#kModeBasic		; the way out: the Mode menu's keys
+	bcc	@other
+	cmp	#kModeProg+1
+	bcs	@other
+	sec
+	sbc	#kModeBasic
+	jsr	SwitchMode
+	bra	@done
+@other	jsr	ClsOther
+@done	jsr	ClsSync
+	jmp	Refresh
+
+* ClsOther: a key Apple's Calculator has not got was pressed (or an
+* Edit menu command chosen).  Nothing in Classic mode but "=" cares.
+ClsOther
+	lda	Mode
+	cmp	#mClassic
+	bne	@out
+	lda	#1
+	sta	ClsOth
+@out	rts
+
+* ClsSync: DispStr = what Classic shows.  (DispN, the digits the display
+* was fitted to: Classic fits nothing and writes ten, so ten it is, and
+* not what the mode before left there.)
+ClsSync	lda	#10
+	sta	DispN
+	ldx	#0
+	Short8
+@c	lda	ClsStr,x
+	sta	DispStr,x
+	beq	@d
+	inx
+	bra	@c
+@d	Long16
+	rts
+
+* ------------------------------------------------------------------
+* Typing.  A = the character: a digit or the point.
+* ------------------------------------------------------------------
+ClsType	sta	<dpTmp
+	lda	ClsEnt
+	bne	@in
+	stz	ClsLen			; the first of a new number
+	lda	#1
+	sta	ClsEnt
+@in	ldx	ClsLen
+	cpx	#ClsMax
+	bcs	@out
+	lda	<dpTmp
+	cmp	#'.'
+	bne	@notPt
+	ldy	#0			; a second point: ignored
+@sp	cpy	ClsLen
+	bcs	@put
+	lda	ClsStr,y
+	and	#$00FF
+	cmp	#'.'
+	beq	@out
+	iny
+	bra	@sp
+@notPt	cmp	#'0'			; "0" then "0" stays "0"
+	bne	@put
+	cpx	#1
+	bne	@put
+	lda	ClsStr
+	and	#$00FF
+	cmp	#'0'
+	beq	@out
+@put	Short8
+	lda	<dpTmp
+	sta	ClsStr,x
+	lda	#0
+	sta	ClsStr+1,x
+	Long16
+	inc	ClsLen
+@out	rts
+
+* ClsParse: the number typed -> ClsArg (as EntryConv does for the
+* other modes: the digits as a SANE decimal record, SANE's conversion).
+ClsParse
+	stz	DecRec			; sign
+	ldx	#0			; source index
+	ldy	#0			; digits stored
+	stz	<dpTmp			; digits after the point
+	stz	<dpFlag			; seen a point
+@loop	cpx	ClsLen
+	bcs	@end
+	lda	ClsStr,x
+	and	#$00FF
+	inx
+	cmp	#'.'
+	bne	@dig
+	lda	#1
+	sta	<dpFlag
+	bra	@loop
+@dig	cpy	#0			; skip leading zeros
+	bne	@keep
+	cmp	#'0'
+	bne	@keep
+	lda	<dpFlag
+	beq	@loop
+	inc	<dpTmp			; ...but they still count after the point
+	bra	@loop
+@keep	Short8
+	sta	DecRec+5,y
+	Long16
+	iny
+	lda	<dpFlag
+	beq	@loop
+	inc	<dpTmp
+	bra	@loop
+@end	cpy	#0
+	bne	@hasDig
+	lda	ClsLen			; the point and nothing else: Apple's
+	cmp	#1			; makes that not a number ("0." and
+	bne	@zero			; ".0" are 0)
+	lda	ClsStr
+	and	#$00FF
+	cmp	#'.'
+	bne	@zero
+	Mov10	CNaN,ClsArg
+	rts
+@zero	Short8
+	lda	#'0'
+	sta	DecRec+5
+	Long16
+	iny
+	stz	<dpTmp
+@hasDig	tya
+	Short8
+	sta	DecRec+4		; sig length
+	Long16
+	lda	#0
+	sec
+	sbc	<dpTmp
+	sta	DecRec+2		; exp
+	Sane2	FDEC2X,DecRec,ClsArg
+	rts
+
+* ------------------------------------------------------------------
+* + - * /   (dpOp)
+* ------------------------------------------------------------------
+ClsOper	lda	ClsEnt
+	beq	@set			; (after a result or another operator:
+	jsr	ClsParse		; nothing happens but the change of key)
+	lda	ClsAct
+	beq	@first
+	jsr	ClsApply
+	bra	@show
+@first	Mov10	ClsArg,ClsAcc
+@show	stz	ClsEnt
+	jsr	ClsFormat
+@set	stz	ClsOth
+	lda	<dpOp
+	sta	ClsOp
+	lda	#1
+	sta	ClsAct
+	rts
+
+* ------------------------------------------------------------------
+* =
+* ------------------------------------------------------------------
+ClsEquals
+	lda	ClsEnt
+	beq	@noEnt
+	jsr	ClsParse
+	lda	ClsAct
+	bne	@apply
+	Mov10	ClsArg,ClsAcc		; a number and "=": that number, and
+@none	stz	ClsOp			; nothing left to repeat
+	bra	@done
+@noEnt	lda	ClsOth
+	beq	@noOth
+	jsr	ClsShown		; after a key Apple's hasn't: the display,
+	lda	ClsAct			; as if typed
+	bne	@apply
+	Mov10	ClsArg,ClsAcc
+	bra	@none
+@noOth	lda	ClsAct
+	beq	@apply			; "=" again: the last operation again
+	jsr	ClsShown		; an operator and "=": the display's
+	lda	ClsOp			; ten digits are the second number
+	cmp	#kDiv
+	bne	@apply
+	Mov10	C1,ClsAcc		; ...and "/" "=" is the reciprocal
+@apply	jsr	ClsApply
+@done	stz	ClsAct
+	stz	ClsEnt
+	stz	ClsOth
+	jmp	ClsFormat
+
+* ClsShown: ClsArg = the number as the display has it, to ten digits.
+ClsShown
+	jsr	ClsDec
+	Sane2	FDEC2X,DecRec,ClsArg
+	rts
+
+* ClsApply: ClsAcc = ClsAcc (ClsOp) ClsArg.
+ClsApply
+	lda	ClsOp
+	cmp	#kAdd
+	bne	@1
+	Sane2	FADDX,ClsArg,ClsAcc
+	rts
+@1	cmp	#kSub
+	bne	@2
+	Sane2	FSUBX,ClsArg,ClsAcc
+	rts
+@2	cmp	#kMul
+	bne	@3
+	Sane2	FMULX,ClsArg,ClsAcc
+	rts
+@3	cmp	#kDiv
+	bne	@4
+	Sane2	FDIVX,ClsArg,ClsAcc
+@4	rts
+
+* ------------------------------------------------------------------
+* Clr
+* ------------------------------------------------------------------
+ClsClear
+	ldy	#ClsAcc
+	jsr	Zero10
+	ldy	#ClsArg
+	jsr	Zero10
+	stz	ClsOp
+	stz	ClsAct
+	stz	ClsEnt
+	stz	ClsOth
+	stz	ClsLen
+	lda	#$2E30			; "0."
+	sta	ClsStr
+	stz	ClsStr+2
+	rts
+
+* ------------------------------------------------------------------
+* Into and out of the mode (SwitchMode).  The number on the display
+* goes along, both ways.
+* ------------------------------------------------------------------
+ClsEnter				; XReg (a float) is Classic's number,
+	Mov10	XReg,ClsAcc		; as a result is
+	stz	ClsOp
+	stz	ClsAct
+	stz	ClsEnt
+	jsr	ClsFormat
+	jmp	ClsSync
+
+ClsLeave				; -> XReg: the number shown, or 0 for
+	lda	ClsEnt			; Infinity and Not a number, as an
+	beq	@acc			; error leaves 0
+	jsr	ClsParse
+	Mov10	ClsArg,XReg
+	bra	@chk
+@acc	Mov10	ClsAcc,XReg
+@chk	lda	XReg+8
+	and	#$7FFF
+	cmp	#$7FFF
+	beq	@zero
+	lda	XReg			; (and -0 is 0)
+	ora	XReg+2
+	ora	XReg+4
+	ora	XReg+6
+	bne	@out
+@zero	ldy	#XReg
+	jsr	Zero10
+@out	stz	ErrFlag
+	rts
+
+* ------------------------------------------------------------------
+* ClsFormat: ClsAcc -> ClsStr, as a result.
+* ------------------------------------------------------------------
+ClsDec	PushPtr	ClsForm			; ClsAcc -> DecRec: ten digits, rounded
+	PushPtr	ClsAcc			; by SANE from the binary value
+	PushPtr	DecRec
+	FX2DEC
+	rts
+
+ClsFormat
+	jsr	ClsDec
+	lda	DecRec+5
+	and	#$00FF
+	cmp	#'I'
+	bne	@notInf
+	ldx	#ClsInf
+	bra	@copy
+@notInf	cmp	#'N'
+	bne	@num
+	ldx	#ClsNaN
+@copy	ldy	#0
+@cp	lda	|0,x
+	and	#$00FF
+	beq	@cpd
+	jsr	ClsPut
+	inx
+	bra	@cp
+@cpd	jmp	@end
+@num	ldy	#0
+	lda	DecRec
+	and	#$00FF
+	beq	@plus
+	lda	#'-'
+	bra	@sign
+@plus	lda	#' '
+@sign	jsr	ClsPut
+	lda	DecRec+5
+	and	#$00FF
+	cmp	#'0'
+	bne	@nz
+	jsr	ClsPut			; "0."
+	lda	#'.'
+	jsr	ClsPut
+	jmp	@end
+@nz	lda	DecRec+4
+	and	#$00FF
+	sta	<dpLen			; digits (ten)
+	clc
+	adc	DecRec+2
+	sta	<dpPos			; ...of which before the point
+	clc				; plain from 1e-9 to under 1e10:
+	adc	#8			; -8 <= dpPos <= 10
+	cmp	#19
+	bcc	@plain
+	lda	DecRec+5		; d.ddddddddde+n
+	and	#$00FF
+	jsr	ClsPut
+	lda	#'.'
+	jsr	ClsPut
+	ldx	#1
+@sci	cpx	<dpLen
+	bcs	@exp
+	lda	DecRec+5,x
+	and	#$00FF
+	jsr	ClsPut
+	inx
+	bra	@sci
+@exp	lda	#'e'
+	jsr	ClsPut
+	lda	<dpPos
+	dec	a
+	bpl	@ep
+	eor	#$FFFF
+	inc	a
+	pha
+	lda	#'-'
+	bra	@es
+@ep	pha
+	lda	#'+'
+@es	jsr	ClsPut
+	pla
+	jsr	ClsPutNum
+	jmp	@end
+@plain	ldx	<dpLen			; without the trailing zeros
+@strip	cpx	#2
+	bcc	@stripd
+	lda	DecRec+4,x
+	and	#$00FF
+	cmp	#'0'
+	bne	@stripd
+	dex
+	bra	@strip
+@stripd	stx	<dpLen
+	lda	<dpPos
+	bmi	@frac
+	beq	@frac
+	ldx	#0			; digits (and zeros, if they run out)
+@int	cpx	<dpPos			; up to the point
+	bcs	@point
+	lda	#'0'
+	cpx	<dpLen
+	bcs	@iz
+	lda	DecRec+5,x
+	and	#$00FF
+@iz	jsr	ClsPut
+	inx
+	bra	@int
+@point	lda	#'.'
+	jsr	ClsPut
+@rest	cpx	<dpLen
+	bcs	@end
+	lda	DecRec+5,x
+	and	#$00FF
+	jsr	ClsPut
+	inx
+	bra	@rest
+@frac	lda	#'.'			; .000ddd
+	jsr	ClsPut
+	lda	#0
+	sec
+	sbc	<dpPos
+	tax
+@fz	cpx	#0
+	beq	@fd
+	lda	#'0'
+	jsr	ClsPut
+	dex
+	bra	@fz
+@fd	ldx	#0
+	bra	@rest
+@end	Short8
+	lda	#0
+	sta	ClsStr,y
+	Long16
+	rts
+
+ClsPut	Short8				; A -> ClsStr at Y (X kept)
+	sta	ClsStr,y
+	Long16
+	iny
+	rts
+
+ClsPutNum				; A (0..9999) in decimal, no padding
+	stz	<dpFlag
+	ldx	#0
+@pw	stz	<dpTmp
+@sub	cmp	ClsPow,x
+	bcc	@dg
+	sbc	ClsPow,x
+	inc	<dpTmp
+	bra	@sub
+@dg	pha
+	lda	<dpTmp
+	ora	<dpFlag
+	beq	@skip			; (a leading zero)
+	sta	<dpFlag
+	lda	<dpTmp
+	ora	#'0'
+	jsr	ClsPut
+@skip	pla
+	inx
+	inx
+	cpx	#6
+	bcc	@pw
+	ora	#'0'
+	jmp	ClsPut
+
+ClsPow	dc.w	1000,100,10
+ClsForm	dc.w	0,10			; SANE decform: float style, ten digits
+ClsInf	dc.b	'Infinity',0
+ClsNaN	dc.b	'Not a number',0
+
+ClsAcc	ds.b	10			; the number so far (extended)
+ClsArg	ds.b	10			; the second number, kept for "=" "="
+ClsOp	dc.w	0			; the operator waiting (kAdd..kDiv), or 0
+ClsAct	dc.w	0			; ...pressed since the last "="
+CNaN	dc.b	$00,$00,$00,$00,$00,$00,$00,$C0,$FF,$7F
+ClsEnt	dc.w	0			; a number is being typed
+ClsOth	dc.w	0			; a key Apple's hasn't, since the last it has
+ClsLen	dc.w	0			; ...of this many characters
+ClsStr	dc.b	'0.',0
+	ds.b	24

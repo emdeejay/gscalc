@@ -15,19 +15,17 @@ Font Manager out, so the display uses the NDA's own glyphs, halved.
 Screenshots land in build/shots/320_*.png.
 """
 import sys
-import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
-from harness.session import (open_calculator, reopen, shot, switch_mode,          # noqa: E402
-                             DISK320, DISK320_NOFM)
-from harness.calc import CalcProbe, Buttons                          # noqa: E402
-from harness.trace import Syms, find_base                            # noqa: E402
+from harness.calc import (open_calculator, reopen, shot, switch_mode,   # noqa: E402
+                          DISK320, DISK320_NOFM, CalcProbe, Buttons, Syms, find_base,
+                          type_keys)
 from test_calc import TOKEN, ESC                                     # noqa: E402
 
-CMD = "\x11"            # Emu.type: hold Open-Apple for the next character
+CMD = "\x11"            # type_keys: hold Open-Apple for the next character
 
 
 def run_script(p, b, script):
@@ -40,7 +38,7 @@ def run_script(p, b, script):
             held = CMD
         else:
             before = p.done
-            p.emu.type(held + ch)
+            type_keys(p.emu, held + ch)
             p.wait_done(before)
             held = ""
 
@@ -87,7 +85,7 @@ PROG_CASES = [
 
 
 def word(emu, syms, name):
-    return emu.peek_word(syms.addr(name))
+    return emu.memory.word(syms.addr(name))
 
 
 def run_cases(emu, syms, p, b, cases, tag):
@@ -134,20 +132,16 @@ def menu_left(emu, syms, b):
     h0, v0 = b.origin()
     top, left, bottom, right = [k for k in b.table() if k["label"] == "Mode"][0]["rect"]
     x, y = h0 + (left + right) // 4, v0 + (top + bottom) // 2
-    emu.mouse_to(x, y)
-    time.sleep(0.2)
-    emu.mouse_button(True)
-    time.sleep(1.0)
-    m = emu.peek_long(emu.peek_long(syms.addr("ModeMenuH")) & 0xFFFFFF) & 0xFFFFFF
-    row = y + 2 * (emu.peek_word(m + 4) // emu.peek_word(m + 12))
-    line = emu.peek(0xE12000 + row * 160, 160)
+    pop = emu.popup((x, y)).open(after=1.0)
+    menu = emu.menu_record(emu.memory.long(syms.addr("ModeMenuH")))
+    row = y + 2 * menu.item_height
+    line = emu.screen_bytes(0, row, 640, row + 1)
     px = [n for byte in line for n in (byte >> 4, byte & 15)]
     black = px[h0 + 1]
     edge = next((i for i in range(h0 + 1, 320) if px[i] != black), None)
-    emu.mouse_to(x, y + 80)                              # off the menu: no choice
-    time.sleep(0.3)
-    emu.mouse_button(False)
-    time.sleep(0.5)
+    emu.mouse.move(x, y + 80)                              # off the menu: no choice
+    emu.wait(0.3)
+    pop.release(settle=0.5)
     return edge, h0 + left // 2
 
 
@@ -175,7 +169,7 @@ def main_session():
         run_script(p, b, CMD + "t")                     # the tape
         w = word(emu, syms, "WinPW")
         fails = check(fails, w == (276 + 320) // 2, f"tape: window {w} wide (298)")
-        time.sleep(1)
+        emu.wait(1)
         shot(emu, "320_tape")
         run_script(p, b, CMD + "t")
         fails = check(fails, word(emu, syms, "WinPW") == 138, "tape off")
@@ -223,10 +217,10 @@ def main_session():
         # Programmer is kept over a close and reopen.
         run_script(p, b, CMD + "3")
         h0, v0 = b.origin()
-        emu.click(h0 + 16, v0 - 8)
-        time.sleep(1.5)
+        emu.mouse.click(h0 + 16, v0 - 8)
+        emu.wait(1.5)
         reopen(emu, 320)
-        time.sleep(1)
+        emu.wait(1)
         fails = check(fails, word(emu, syms, "Mode") == 2 and word(emu, syms, "WinPW") == 254,
                       f"reopened in Programmer (Mode {word(emu, syms, 'Mode')})")
         run_script(p, b, ESC + ESC + "12345*678=" + CMD + "1")
@@ -234,12 +228,12 @@ def main_session():
         # Close the window (its close box), pretend Scientific was chosen
         # meanwhile (as in a 640-mode program), and open it again.
         h0, v0 = b.origin()
-        emu.click(h0 + 16, v0 - 8)                      # (320-mode frame)
-        time.sleep(1.5)
-        fails = check(fails, emu.peek_long(syms.addr("WinPtr")) == 0, "closed")
-        emu.poke(syms.addr("Mode"), bytes([1, 0]))
+        emu.mouse.click(h0 + 16, v0 - 8)                      # (320-mode frame)
+        emu.wait(1.5)
+        fails = check(fails, emu.memory.long(syms.addr("WinPtr")) == 0, "closed")
+        emu.memory.write(syms.addr("Mode"), bytes([1, 0]))
         reopen(emu, 320)
-        time.sleep(1)
+        emu.wait(1)
         fails = check(fails, word(emu, syms, "Mode") == 0 and word(emu, syms, "WinPW") == 138,
                       f"reopened in Basic (Mode {word(emu, syms, 'Mode')})")
         fails = check(fails, p.display == "8,369,910", f"value kept: {p.display!r}")
@@ -289,12 +283,12 @@ def switch_session():
                       "320 mode, Basic with the tape")
 
         switch_mode(emu, 320)                           # -> 640
-        fails = check(fails, emu.peek_long(syms.addr("WinPtr")) == 0,
+        fails = check(fails, emu.memory.long(syms.addr("WinPtr")) == 0,
                       "closed by the switch to 640")
         reopen(emu, "host640")
-        time.sleep(1.5)
+        emu.wait(1.5)
         b = Buttons(emu, syms, p)
-        fails = check(fails, emu.peek_long(syms.addr("WinPtr")) != 0 and not b.is320,
+        fails = check(fails, emu.memory.long(syms.addr("WinPtr")) != 0 and not b.is320,
                       "opened again in 640 mode")
         labels = {k["label"] for k in b.table()}
         fails = check(fails, {"RPN", "Tape"} <= labels, "640 mode bar")
@@ -309,12 +303,12 @@ def switch_session():
         shot(emu, "switch_640_sci")
 
         switch_mode(emu, 640)                           # -> 320, from Scientific
-        fails = check(fails, emu.peek_long(syms.addr("WinPtr")) == 0,
+        fails = check(fails, emu.memory.long(syms.addr("WinPtr")) == 0,
                       "closed by the switch to 320")
         reopen(emu, 320)
-        time.sleep(1.5)
+        emu.wait(1.5)
         b = Buttons(emu, syms, p)
-        fails = check(fails, emu.peek_long(syms.addr("WinPtr")) != 0 and b.is320,
+        fails = check(fails, emu.memory.long(syms.addr("WinPtr")) != 0 and b.is320,
                       "opened again in 320 mode")
         fails = check(fails, word(emu, syms, "Mode") == 0 and word(emu, syms, "WinPW") == 298,
                       f"Basic with the tape (Mode {word(emu, syms, 'Mode')}, "

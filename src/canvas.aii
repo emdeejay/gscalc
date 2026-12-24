@@ -186,9 +186,14 @@ CanvasOpen
 	inx
 	cpx	#12
 	bcc	@more
+	lda	CanPtr			; (Classic shares Basic's canvas: the
+	sta	CanPtr+4*mClassic	; two are never both wanted drawn)
+	lda	CanPtr+2
+	sta	CanPtr+4*mClassic+2
 	stz	CanValM
 	stz	CanValM+2
 	stz	CanValM+4
+	stz	CanValM+6
 	stz	CanMode			; canvas 0 is current
 	stz	KeyBase
 	pha
@@ -668,8 +673,13 @@ SelectCanvas
 	sta	CanWM,x
 	lda	TapeSig
 	sta	TapeSigM,x
-	lda	Mode
-	sta	CanMode
+	lda	Mode			; Classic is drawn in Basic's canvas:
+	bne	@notB			; whichever of the two comes in, the
+	stz	CanValM+2*mClassic	; other's picture is gone
+@notB	cmp	#mClassic
+	bne	@notC
+	stz	CanValM+2*mBasic
+@notC	sta	CanMode
 	asl	a
 	tax
 	lda	CanValM,x
@@ -687,9 +697,13 @@ SelectCanvas
 	lda	CanPtr+2,x
 	sta	<dpCan+2
 	sta	CanLoc+4
-	lda	CanMode			; KeyBase = mode * MaxBtns*2
-	beq	@kb
-	lda	#MaxBtns*2
+	lda	CanMode			; KeyBase = mode * MaxBtns*2 (Classic:
+	beq	@kb			; Basic's, as its canvas)
+	cmp	#mClassic
+	bne	@own
+	lda	#0
+	bra	@kb
+@own	lda	#MaxBtns*2
 	ldx	CanMode
 	dex
 	beq	@kb
@@ -736,6 +750,7 @@ CheckPhase
 	stz	CanValM
 	stz	CanValM+2
 	stz	CanValM+4
+	stz	CanValM+6
 	rts
 
 * ToCanvas: save the current port, draw into the canvas.
@@ -1576,10 +1591,10 @@ QRect		dc.w	0,0,0,0		; QRectA's result
 PhysR		dc.w	0,0,0,0		; PhysRect's result
 
 CanHnd		dc.l	0,0,0		; canvas 0 (+ atlas, font), canvases 1, 2
-CanPtr		dc.l	0,0,0		; each mode's canvas
-CanValM		dc.w	0,0,0		; ...and its CanValid, CanW, TapeSig
-CanWM		dc.w	0,0,0		;    while another mode is current
-TapeSigM	dc.w	$FFFF,$FFFF,$FFFF
+CanPtr		dc.l	0,0,0,0		; each mode's canvas (Classic: Basic's)
+CanValM		dc.w	0,0,0,0		; ...and its CanValid, CanW, TapeSig
+CanWM		dc.w	0,0,0,0		;    while another mode is current
+TapeSigM	dc.w	$FFFF,$FFFF,$FFFF,$FFFF
 TapeSig		dc.w	$FFFF		; (the current canvas's)
 CanMode		dc.w	0		; the mode whose canvas is current
 CanW		dc.w	0		; how wide the canvas has been painted

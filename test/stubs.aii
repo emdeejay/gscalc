@@ -1,0 +1,146 @@
+*	stubs.aii -- what the Calculator's engine expects of the window
+*	code and the toolbox, for the console test target, which has no
+*	window and starts only the Tool Locator, the Memory Manager and
+*	SANE.
+*
+*	The six tool calls the engine files make are macros here, so those
+*	files assemble unchanged (the interface files that would define
+*	them are left out of calctest.aii):
+*	  _SysBeep		nothing (the engine counts beeps itself)
+*	  _TickCount		always 1: the random seed is the same each run
+*	  _ZeroScrap, _PutScrap, _GetScrapSize, _GetScrapHandle
+*				a text scrap of our own, up to 62 bytes
+
+	MACRO
+&lab	_SysBeep
+&lab	nop
+	MEND
+
+	MACRO
+&lab	_TickCount
+&lab	jsr	StubTick
+	MEND
+
+	MACRO
+&lab	_ZeroScrap
+&lab	jsr	StubZeroScrap
+	MEND
+
+	MACRO
+&lab	_PutScrap
+&lab	jsr	StubPutScrap
+	MEND
+
+	MACRO
+&lab	_GetScrapSize
+&lab	jsr	StubScrapSize
+	MEND
+
+	MACRO
+&lab	_GetScrapHandle
+&lab	jsr	StubScrapHandle
+	MEND
+
+DAOpen					; (our code's bank, for pea DAOpen>>16)
+
+* Refresh: the window would format and draw the number now.  Here the
+* fitting (fit.aii) is done when something asks to see the display:
+* CalcFit, before the display is copied out.
+Refresh	rts
+
+CalcFit	lda	Mode			; (Classic's text is its own: classic.aii)
+	cmp	#mClassic
+	bne	@fit
+	jmp	ClsSync
+@fit	jsr	FitBig			; DispStr, DispN, DispClip as the window
+	jmp	FitEnd			; would have them
+
+* ResizeWindow: the mode changed.  The display is as wide as the
+* mode's window, which is what the fitting goes by.
+ResizeWindow
+	lda	Mode
+	asl	a
+	tax
+	lda	ModeW,x
+	sta	BaseW
+	rts
+
+StubTick				; 1,s return  3,s the result (long)
+	lda	#1
+	sta	3,s
+	lda	#0
+	sta	5,s
+	rts
+
+StubZeroScrap
+	stz	StubScrapLen
+	clc
+	rts
+
+StubPutScrap				; 1,s return  3,s pointer (long)
+	lda	9,s			; 7,s type  9,s bytes (long)
+	cmp	#63
+	bcc	@n
+	lda	#62
+@n	sta	StubScrapLen
+	lda	3,s
+	tax
+	ldy	#0
+	sep	#$20
+@c	cpy	StubScrapLen
+	bcs	@d
+	lda	|0,x
+	sta	StubScrap,y
+	inx
+	iny
+	bra	@c
+@d	rep	#$20
+	lda	1,s
+	sta	11,s
+	pla
+	pla
+	pla
+	pla
+	pla
+	clc
+	rts
+
+StubScrapSize				; 1,s return  3,s type  5,s result (long)
+	lda	StubScrapLen
+	sta	5,s
+	lda	#0
+	sta	7,s
+	bra	StubPop
+StubScrapHandle
+	lda	#StubScrapH
+	sta	5,s
+	lda	#StubScrapH>>16
+	sta	7,s
+StubPop	lda	1,s
+	sta	3,s
+	pla
+	lda	StubScrapLen		; (no scrap of that type: an error)
+	cmp	#1
+	bcc	@none
+	clc
+	rts
+@none	sec
+	rts
+
+StubScrapH	dc.l	StubScrap	; (a handle is a pointer to a pointer)
+StubScrapLen	dc.w	0
+StubScrap	ds.b	64
+
+* the window code's variables that the engine and the fitting use
+BaseW		dc.w	236		; the display's width: Basic's window
+Is320		dc.w	0		; 640 mode
+UseDyn		dc.w	0		; 1: DynTab has the display font's widths
+SavDyn		dc.w	0
+NoSep		dc.w	0
+Tight		dc.w	0
+DispOK		dc.w	0
+DispN		dc.w	0
+DispClip	dc.w	0
+		dc.b	'CaLcDyNt'	; (tag, as for the display string)
+DynTab		ds.b	96*4		; per char $20..$7F: x, width (the
+					; host may load a font's; see UseDyn)

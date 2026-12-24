@@ -57,7 +57,10 @@ Calc	PROC
 
 	INCLUDE	'nda.aii'
 	INCLUDE	'draw.aii'
+	INCLUDE	'keymap.aii'
+	INCLUDE	'fit.aii'
 	INCLUDE	'engine.aii'
+	INCLUDE	'classic.aii'
 	INCLUDE	'math.aii'
 	INCLUDE	'fmt.aii'
 	INCLUDE	'int64.aii'

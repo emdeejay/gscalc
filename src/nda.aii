@@ -33,12 +33,14 @@ DAOpen
 	jsr	ResetAll		; first open ever: clear the calculator
 	inc	Inited
 @inited	jsr	PixMode			; 640 or 320 mode, for this open
-	lda	Is320			; 320 mode has no Scientific
-	beq	@open
+	lda	Is320			; 320 mode has no Scientific, and no
+	beq	@open			; Classic
 	lda	Mode
 	cmp	#mSci
+	beq	@basic
+	cmp	#mClassic
 	bne	@open
-	lda	#mBasic
+@basic	lda	#mBasic
 	jsr	SwitchMode		; (no window yet: nothing drawn)
 @open	jsr	OpenWindow
 	FSETENV				; (the host's back)
@@ -186,6 +188,12 @@ DoRun	pha
 	ldx	#0			; a mode whose canvas isn't drawn
 @m	cpx	Mode
 	beq	@nx
+	txa				; (Basic's is the one Classic is in)
+	bne	@mine
+	lda	Mode
+	cmp	#mClassic
+	beq	@nx
+@mine
 	lda	Is320			; (320 mode has no Scientific)
 	beq	@any
 	cpx	#mSci
@@ -265,15 +273,25 @@ PreDisp	ds.b	FmtMax+2
 LastAct	dc.w	0			; tick of the last event
 
 DoCut
-DoCopy	jsr	CopyDisplay
+DoCopy	lda	Mode			; (Classic: Apple's Calculator takes
+	cmp	#mClassic		; nothing from the Edit menu)
+	beq	NoEdit
+	jsr	CopyDisplay
 	inc	EvDone			; (harness sync, as for keys)
 	lda	#1
 	sta	<dpResult
 	rts
-DoPaste	jsr	PasteNumber
+DoPaste	lda	Mode
+	cmp	#mClassic
+	beq	NoEdit
+	jsr	PasteNumber
 	inc	EvDone
 	lda	#1
 	sta	<dpResult
+	rts
+NoEdit	jsr	ClsOther		; (as any key it hasn't)
+	inc	EvDone
+	stz	<dpResult
 	rts
 DoClearAct
 	lda	#kAC

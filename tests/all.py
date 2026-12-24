@@ -19,6 +19,7 @@ SUITES = [
     ("calc", "tests/test_calc.py"),
     ("regress", "tests/test_regress.py"),
     ("320", "tests/test_320.py"),
+    ("review", "tests/test_review.py"),
     ("math", "tests/test_math.py"),
     ("fuzz1", "tests/test_fuzz.py --seed 1 --n 150"),
     ("fuzz2", "tests/test_fuzz.py --seed 2 --n 150"),

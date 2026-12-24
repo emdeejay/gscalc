@@ -289,7 +289,8 @@ kRPN		EQU	100
 kSep		EQU	101
 kCopy		EQU	102
 kPaste		EQU	103
-kLastAction	EQU	103
+kModeClassic	EQU	104
+kLastAction	EQU	104
 
 * what an event came to (EvKind, for the tests)
 evKey		EQU	1	; a key, taken: EvAct is its action
@@ -305,6 +306,9 @@ stDigit		EQU	1	; dark key, light text
 stOp		EQU	2	; orange key
 stTab		EQU	3	; mode-bar text item
 stPop		EQU	4	; mode-bar pop-up menu
+stCls		EQU	5	; Classic: a square white key in a black box
+stClsN		EQU	6	; ...a pixel narrower on the right
+stClsMenu	EQU	7	; Classic: the arrow that opens the Mode menu
 
 * the mode bar: padding inside an item each side, gap between items
 BarPad		EQU	6
@@ -313,7 +317,8 @@ BarGap		EQU	4
 ArrowW		EQU	13	; the pop-up's down arrow
 TapeW3		EQU	320	; the tape panel in 320 mode (logical pixels:
 				; Shaston is twice as wide there)
-MItemBase	EQU	30001	; Mode menu item IDs: Basic, Scientific, Programmer
+MItemBase	EQU	30001	; Mode menu item IDs: Basic, Scientific, Programmer,
+				; Classic
 
 * button record
 bTop		EQU	0
@@ -331,3 +336,5 @@ bSize		EQU	18
 mBasic		EQU	0
 mSci		EQU	1
 mProg		EQU	2
+mClassic	EQU	3	; Apple's Calculator (classic.aii)
+NModes		EQU	4
